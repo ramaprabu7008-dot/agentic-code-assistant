@@ -1,0 +1,66 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class _ProviderModelConfig(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    provider: str = Field(min_length=1)
+    model: str = Field(min_length=1)
+    base_url: str | None = None
+    temperature: float = 0.0
+
+
+class _ChromaConfig(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    persist_dir: str = ".chromadb/"
+    collection_name: str = Field(default="codebase", min_length=1)
+
+
+class _ElasticConfig(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    url: str = "http://localhost:9200"
+    index_name: str = "codebase"
+
+
+class _Neo4jConfig(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    uri: str = "bolt://localhost:7687"
+    username: str = "neo4j"
+
+
+class AppConfig(BaseModel):
+    """Validated runtime configuration loaded from config.yaml."""
+
+    model_config = ConfigDict(extra="allow")
+
+    llm: _ProviderModelConfig
+    embeddings: _ProviderModelConfig
+    chromadb: _ChromaConfig = Field(default_factory=_ChromaConfig)
+    elasticsearch: _ElasticConfig = Field(default_factory=_ElasticConfig)
+    neo4j: _Neo4jConfig = Field(default_factory=_Neo4jConfig)
+
+
+def load_config(config_path: Path | None = None) -> dict[str, Any]:
+    """Load and validate settings from educosys_claude/config.yaml."""
+    target = config_path or (Path(__file__).parent / "config.yaml")
+    if not target.is_file():
+        raise FileNotFoundError(f"Configuration file not found: {target}")
+
+    raw_data = yaml.safe_load(target.read_text(encoding="utf-8"))
+    if not isinstance(raw_data, dict):
+        raise TypeError(f"Invalid YAML configuration in {target}: expected a mapping")
+
+    validated = AppConfig.model_validate(raw_data)
+    return validated.model_dump()
+
+
+config = load_config()

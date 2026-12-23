@@ -1,0 +1,54 @@
+[project]
+name = "claud-project-1"
+version = "0.1.0"
+description = ""
+authors = [
+    {name = "Ramaprabu",email = "ramaprabu7008@gmail.com"}
+]
+requires-python = ">=3.13,<4.0"
+dependencies = [
+    "python-dotenv (>=1.2.4,<2.0.0)",
+    "openai (>=3.74.1,<4.0.0)",
+    "chromadb (>=1.5.9,<2.0.0)",
+    "rich (>=15.0.0,<16.0.0)",
+    "pydantic (>=2.14.4,<3.0.0)",
+    "elasticsearch (>=8.17.0,<9.0.0)",
+    "neo4j (>=6.4.1,<7.0.0)",
+    "langsmith (>=0.18.1,<0.19.0)",
+    "pyyaml (>=6.0.5,<7.0.0)",
+    "langchain (>=1.7.1,<2.0.0)",
+    "langchain-ollama (>=1.2.0,<2.0.0)",
+    "langchain-openai (>=1.8.11,<2.0.0)",
+    "tree-sitter (>=0.27.0,<0.28.0)",
+    "tree-sitter-language-pack (==0.13.0)"
+]
+
+
+[build-system]
+requires = ["poetry-core>=2.0.0,<3.0.0"]
+build-backend = "poetry.core.masonry.api"
+
+[project.scripts]
+educosys_claude = "educosys_claude.main:run"
+check_services = "educosys_claude.check_services:main"
+
+[tool.poetry]
+packages = [{include = "educosys_claude"}]
+[dependency-groups]
+dev = [
+    "pytest (>=9.2.0,<10.0.0)",
+    "ruff (>=0.17.8,<0.18.0)"
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.ruff.lint.per-file-ignores]
+"educosys_claude/main.py" = ["E402"]

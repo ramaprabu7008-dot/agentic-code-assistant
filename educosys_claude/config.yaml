@@ -1,0 +1,21 @@
+llm:
+  provider: ollama
+  base_url: http://localhost:11434/v1
+  model: qwen3:8b
+
+embeddings:
+  provider: ollama
+  base_url: http://localhost:11434/v1
+  model: nomic-embed-text
+
+chromadb:
+  persist_dir: .chromadb/
+  collection_name: codebase
+
+elasticsearch:
+  url: http://localhost:9200
+  index_name: codebase
+
+neo4j:
+  uri: bolt://localhost:7687
+  username: neo4j
