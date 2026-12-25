@@ -10,6 +10,7 @@ embeddings:
 
 vector_store:
   provider: qdrant
+  retrieval_mode: hybrid
 
 chromadb:
   persist_dir: .chromadb/

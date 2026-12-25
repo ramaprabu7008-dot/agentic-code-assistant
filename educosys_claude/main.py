@@ -110,7 +110,12 @@ def initialize():
     console.print(
         f"[dim]Embedder: {config['embeddings']['provider']} / {config['embeddings']['model']}[/dim]"
     )
-    console.print(f"[dim]Vector Store: {config['vector_store']['provider']}[/dim]")
+    mode_info = (
+        f" ({config['vector_store'].get('retrieval_mode', 'hybrid')})"
+        if config["vector_store"]["provider"] == "qdrant"
+        else ""
+    )
+    console.print(f"[dim]Vector Store: {config['vector_store']['provider']}{mode_info}[/dim]")
 
     index = get_or_create_index()
     count = _get_index_count(index)
@@ -141,8 +146,9 @@ def _print_status(index, thread_id: str = "default") -> None:
         f"  [bold]Embedder:[/bold]  {config['embeddings']['provider']} / {config['embeddings']['model']}"
     )
     if provider == "qdrant":
+        mode = str(config.get("vector_store", {}).get("retrieval_mode", "hybrid")).strip().lower()
         console.print(
-            f"  [bold]Qdrant:[/bold]    {config['qdrant']['collection_name']} ({count_label})"
+            f"  [bold]Qdrant:[/bold]    {config['qdrant']['collection_name']} ({mode}, {count_label})"
         )
     else:
         console.print(

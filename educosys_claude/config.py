@@ -20,6 +20,7 @@ class _VectorStoreConfig(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     provider: str = Field(default="chromadb", min_length=1)
+    retrieval_mode: str = Field(default="hybrid", min_length=1)
 
 
 class _ChromaConfig(BaseModel):

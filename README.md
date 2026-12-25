@@ -27,7 +27,7 @@ flowchart LR
 ## Features
 
 - **Multi-language AST Parsing:** Extracts functions, classes, methods, and sliding-window text chunks via `tree-sitter`.
-- **Configurable Vector Stores:** Switch cleanly between **Qdrant** (Docker or Cloud) and **ChromaDB** via `config.yaml`.
+- **Configurable Vector & Hybrid Search:** Switch cleanly between **Qdrant** (`hybrid` Dense + `FastEmbedSparse` BM25 RRF, `dense`, or `sparse`) and **ChromaDB** via `config.yaml`.
 - **Hybrid Retrieval & Code Graph Tools:**
   - `search_codebase`: Semantic vector search (`Qdrant` / `ChromaDB`).
   - `search_exact`: Fast keyword/symbol search (`Elasticsearch`).
@@ -48,13 +48,15 @@ educosys_claude/
 │   ├── indexers/
 │   │   ├── code_parser.py      # Tree-sitter AST + line-window chunker
 │   │   ├── factory.py          # Config-driven vector indexer & inspector dispatch
-│   │   ├── semantic_qdrant.py  # Batched embeddings + Qdrant Docker/Cloud indexing
+│   │   ├── semantic_qdrant.py  # Batched dense embeddings + Qdrant Docker/Cloud indexing
+│   │   ├── hybrid_qdrant.py    # Dense + FastEmbedSparse (BM25) hybrid Qdrant indexing
 │   │   ├── semantic_chroma.py  # Batched embeddings + ChromaDB upsert & stale pruning
 │   │   ├── lexical_es.py       # Elasticsearch keyword indexer
 │   │   └── graph_neo4j.py      # Neo4j File/Symbol/IMPORTS/CALLS graph indexer
 │   └── retrievers/
-│       ├── factory.py          # Config-driven semantic retriever dispatch
-│       ├── semantic_qdrant.py  # Top-k vector search against Qdrant
+│       ├── factory.py          # Config-driven semantic/hybrid retriever dispatch
+│       ├── semantic_qdrant.py  # Top-k dense vector search against Qdrant
+│       ├── hybrid_qdrant.py    # Dense + Sparse BM25 RRF hybrid search in Qdrant
 │       ├── semantic_chroma.py  # Top-k vector search against ChromaDB
 │       ├── lexical_es.py       # Ranked multi-match lookup in Elasticsearch
 │       └── graph_neo4j.py      # Cypher relation queries in Neo4j

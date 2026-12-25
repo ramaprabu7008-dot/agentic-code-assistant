@@ -2,11 +2,14 @@ from pathlib import Path
 
 import pytest
 from langchain_core.embeddings import Embeddings
+from langchain_qdrant import RetrievalMode
+from langchain_qdrant.sparse_embeddings import SparseEmbeddings, SparseVector
 from qdrant_client import QdrantClient
 
 from educosys_claude.context.indexers import factory as indexer_factory
-from educosys_claude.context.indexers import semantic_chroma, semantic_qdrant
+from educosys_claude.context.indexers import hybrid_qdrant, semantic_chroma, semantic_qdrant
 from educosys_claude.context.retrievers import factory as retriever_factory
+from educosys_claude.context.retrievers import hybrid_qdrant as hybrid_retriever
 from educosys_claude.context.retrievers import semantic_chroma as chroma_retriever
 from educosys_claude.context.retrievers import semantic_qdrant as qdrant_retriever
 
@@ -21,6 +24,28 @@ class _DeterministicEmbedder(Embeddings):
         return [float(lowered.count(kw)) + 0.01 for kw in self._KEYWORDS]
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return [self.embed_query(t) for t in texts]
+
+
+class _DeterministicSparseEmbedder(SparseEmbeddings):
+    """Offline sparse BM25-like encoder mapping unique lowercase tokens to sorted indices."""
+
+    def embed_query(self, text: str) -> SparseVector:
+        counts: dict[int, float] = {}
+        for raw_word in text.lower().replace("(", " ").replace(")", " ").replace("_", " ").split():
+            token = raw_word.strip(".,:'\"")
+            if token:
+                idx = sum(ord(ch) * (pos + 1) for pos, ch in enumerate(token)) % 10000
+                counts[idx] = counts.get(idx, 0.0) + 1.0
+        if not counts:
+            return SparseVector(indices=[0], values=[0.0])
+        sorted_items = sorted(counts.items())
+        return SparseVector(
+            indices=[idx for idx, _ in sorted_items],
+            values=[val for _, val in sorted_items],
+        )
+
+    def embed_documents(self, texts: list[str]) -> list[SparseVector]:
         return [self.embed_query(t) for t in texts]
 
 
@@ -90,19 +115,126 @@ def test_qdrant_index_skip_force_retrieve_and_show_index(tmp_path: Path, capsys)
     assert client.get_collection("test_codebase").points_count == 3
 
 
+def test_hybrid_qdrant_index_retrieve_show_and_schema_rebuild(tmp_path: Path, capsys):
+    client = QdrantClient(":memory:")
+    dense_embedder = _DeterministicEmbedder()
+    sparse_embedder = _DeterministicSparseEmbedder()
+
+    repo = tmp_path / "hybrid_repo"
+    repo.mkdir()
+    (repo / "auth.py").write_text(
+        "def verify_jwt_token():\n    # supports [bold]bracket[/bold] safety\n    return 'auth login'\n",
+        encoding="utf-8",
+    )
+    (repo / "billing.py").write_text("def charge_invoice():\n    return 'billing invoice'\n", encoding="utf-8")
+
+    # Build a dense-only collection first to verify automatic rebuild when switching to HYBRID
+    semantic_qdrant.index_codebase(
+        str(repo),
+        client=client,
+        embedder=dense_embedder,
+        collection_name="hybrid_codebase",
+    )
+    # Hybrid retriever should still gracefully fall back to DENSE on dense-only collection
+    fallback_hits = hybrid_retriever.retrieve(
+        "auth login",
+        k=2,
+        client=client,
+        embedder=dense_embedder,
+        sparse_embedder=sparse_embedder,
+        retrieval_mode=RetrievalMode.HYBRID,
+        collection_name="hybrid_codebase",
+    )
+    assert fallback_hits and fallback_hits[0]["name"] == "verify_jwt_token"
+
+    # Now run hybrid_qdrant.index_codebase without force=True -> detects missing sparse config and rebuilds!
+    vs = hybrid_qdrant.index_codebase(
+        str(repo),
+        batch_size=2,
+        client=client,
+        embedder=dense_embedder,
+        sparse_embedder=sparse_embedder,
+        retrieval_mode=RetrievalMode.HYBRID,
+        collection_name="hybrid_codebase",
+    )
+    info = client.get_collection("hybrid_codebase")
+    assert info.points_count == 2
+    assert "langchain-sparse" in (info.config.params.sparse_vectors or {})
+
+    hybrid_hits = hybrid_retriever.retrieve(
+        "verify_jwt_token auth login",
+        k=2,
+        vector_store=vs,
+        embedder=dense_embedder,
+        sparse_embedder=sparse_embedder,
+        retrieval_mode=RetrievalMode.HYBRID,
+    )
+    assert hybrid_hits and hybrid_hits[0]["name"] == "verify_jwt_token"
+
+    hybrid_qdrant.show_index(vs)
+    out = capsys.readouterr().out
+    assert "Hybrid Index (Qdrant)" in out
+    assert "verify_jwt_token" in out
+
+
+def test_hybrid_qdrant_sparse_only_mode(tmp_path: Path):
+    client = QdrantClient(":memory:")
+    sparse_embedder = _DeterministicSparseEmbedder()
+
+    repo = tmp_path / "sparse_repo"
+    repo.mkdir()
+    (repo / "parser.py").write_text("def parse_tokens():\n    return ['tok']\n", encoding="utf-8")
+
+    vs = hybrid_qdrant.index_codebase(
+        str(repo),
+        client=client,
+        sparse_embedder=sparse_embedder,
+        retrieval_mode=RetrievalMode.SPARSE,
+        collection_name="sparse_codebase",
+    )
+    hits = hybrid_retriever.retrieve(
+        "parse_tokens",
+        k=1,
+        vector_store=vs,
+        sparse_embedder=sparse_embedder,
+        retrieval_mode=RetrievalMode.SPARSE,
+    )
+    assert len(hits) == 1
+    assert hits[0]["name"] == "parse_tokens"
+
+
 def test_qdrant_empty_or_missing_collection_retrieve():
     client = QdrantClient(":memory:")
     embedder = _DeterministicEmbedder()
+    sparse_embedder = _DeterministicSparseEmbedder()
     assert (
         qdrant_retriever.retrieve("auth", k=5, client=client, embedder=embedder, collection_name="missing_col") == []
     )
+    assert (
+        hybrid_retriever.retrieve(
+            "auth",
+            k=5,
+            client=client,
+            embedder=embedder,
+            sparse_embedder=sparse_embedder,
+            retrieval_mode=RetrievalMode.HYBRID,
+            collection_name="missing_col",
+        )
+        == []
+    )
 
 
-def test_factories_dispatch_by_provider(monkeypatch):
+def test_factories_dispatch_by_provider_and_mode(monkeypatch):
     monkeypatch.setitem(indexer_factory.config["vector_store"], "provider", "qdrant")
+    monkeypatch.setitem(indexer_factory.config["vector_store"], "retrieval_mode", "dense")
     assert indexer_factory.get_indexer() is semantic_qdrant.index_codebase
     assert indexer_factory.get_index_inspector() is semantic_qdrant.show_index
     assert retriever_factory.get_retriever() is qdrant_retriever.retrieve
+
+    monkeypatch.setitem(indexer_factory.config["vector_store"], "retrieval_mode", "hybrid")
+    assert indexer_factory.get_indexer() is hybrid_qdrant.index_codebase
+    assert indexer_factory.get_index_inspector() is hybrid_qdrant.show_index
+    assert retriever_factory.get_retriever() is hybrid_retriever.retrieve
 
     monkeypatch.setitem(indexer_factory.config["vector_store"], "provider", "chromadb")
     assert indexer_factory.get_indexer() is semantic_chroma.index_codebase

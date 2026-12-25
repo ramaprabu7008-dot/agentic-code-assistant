@@ -11,6 +11,7 @@ def test_load_default_config():
     assert cfg["llm"]["model"]
     assert cfg["embeddings"]["provider"]
     assert cfg["vector_store"]["provider"] == "qdrant"
+    assert cfg["vector_store"]["retrieval_mode"] == "hybrid"
     assert cfg["chromadb"]["collection_name"]
     assert cfg["qdrant"]["collection_name"] == "codebase"
 
