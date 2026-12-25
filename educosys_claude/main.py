@@ -9,7 +9,6 @@ from pathlib import Path
 from dotenv import load_dotenv
 from rich.console import Console
 from rich.markdown import Markdown
-from rich.markup import escape
 from rich.prompt import Prompt
 
 # Load .env before importing package modules so env-dependent SDKs pick up settings.
@@ -21,10 +20,7 @@ if _PACKAGE_ENV.is_file():
 from educosys_claude.agent.factory import build_agent
 from educosys_claude.agent.orchestrator import handle_query
 from educosys_claude.config import config
-from educosys_claude.context.indexers.semantic_chroma import (
-    get_chroma_collection,
-    index_codebase,
-)
+from educosys_claude.context.indexers.factory import get_index_inspector, get_indexer
 from educosys_claude.llm.factory import get_embedder, get_llm
 from educosys_claude.observability.logger import configure_logging, get_logger
 
@@ -44,6 +40,8 @@ def _format_runtime_error(exc: Exception) -> str:
     """Turn low-level connection errors into actionable hints for the user."""
     msg = str(exc)
     lowered = msg.lower()
+    if "6333" in lowered or "qdrant" in lowered:
+        return f"{msg} — check that Docker Qdrant is running (docker compose up -d qdrant)."
     if "connect" in type(exc).__name__.lower() or "refused" in lowered or "11434" in lowered:
         return (
             f"{msg} — check that your configured model provider "
@@ -52,52 +50,36 @@ def _format_runtime_error(exc: Exception) -> str:
     return msg
 
 
+def _get_index_count(index) -> int | None:
+    """Return total stored chunks across ChromaDB, QdrantVectorStore, or test doubles."""
+    if hasattr(index, "count") and callable(index.count):
+        return int(index.count())
+    client = getattr(index, "client", None)
+    if client is not None and hasattr(client, "get_collection"):
+        collection_name = getattr(index, "collection_name", None) or config["qdrant"]["collection_name"]
+        try:
+            info = client.get_collection(collection_name)
+            return int(info.points_count or 0)
+        except Exception:
+            return None
+    return None
+
+
 def get_or_create_index():
-    """Load existing ChromaDB index or index the current working directory."""
-    collection = get_chroma_collection()
-    count = collection.count()
-
-    if count > 0:
-        logger.info("Loaded existing index with %d chunks", count)
-        console.print(f"[dim]Loaded existing index - {count} chunks[/dim]")
-        return collection
-
+    """Load existing vector store index or index the current working directory."""
     repo_path = str(Path.cwd())
-    logger.info("Indexing repo: %s", repo_path)
-    console.print(f"[dim]Indexing {repo_path}...[/dim]")
-    return index_codebase(repo_path)
+    logger.info("Checking index for: %s", repo_path)
+    console.print(f"[dim]Checking index for {repo_path}...[/dim]")
+    return get_indexer()(repo_path)
 
 
-def show_semantic_index(collection) -> None:
-    """Display stored chunks, metadata, and embedding vector previews from ChromaDB."""
-    total = collection.count()
+def show_semantic_index(index) -> None:
+    """Display stored chunks, metadata, and embedding vector previews."""
+    total = _get_index_count(index)
     if total == 0:
         console.print("[yellow]Semantic index is empty. Run '/index <path>' first.[/yellow]")
         return
-
-    results = collection.get(include=["documents", "metadatas", "embeddings"])
-    docs = results.get("documents")
-    metas = results.get("metadatas")
-    embs = results.get("embeddings")
-
-    docs_list = docs if docs is not None else []
-    metas_list = metas if metas is not None else []
-    embs_list = embs if embs is not None else []
-
-    console.print(f"\n[bold]Semantic Index - {total} chunks[/bold]\n")
-
-    for i, (doc, meta, emb) in enumerate(zip(docs_list, metas_list, embs_list, strict=False)):
-        info = meta or {}
-        emb_preview = ", ".join(f"{v:.4f}" for v in emb[:5]) if emb is not None else ""
-        emb_dims = len(emb) if emb is not None else 0
-        doc_text = doc or ""
-
-        console.print(f"[bold cyan]── Chunk {i + 1} ─────────────────────────[/bold cyan]")
-        console.print(f"  File     : {info.get('source', '-')}")
-        console.print(f"  Name     : {info.get('name', '-')} ({info.get('type', '-')})")
-        console.print(f"  Lines    : {info.get('start_line', '-')} - {info.get('end_line', '-')}")
-        console.print(f"  Embedding: [{emb_preview}...] ({emb_dims} dims)")
-        console.print(f"  Code     :\n[dim]{escape(doc_text[:300])}[/dim]\n")
+    get_index_inspector()(index)
 
 
 def initialize():
@@ -108,10 +90,13 @@ def initialize():
     console.print(
         f"[dim]Embedder: {config['embeddings']['provider']} / {config['embeddings']['model']}[/dim]"
     )
+    console.print(f"[dim]Vector Store: {config['vector_store']['provider']}[/dim]")
 
-    collection = get_or_create_index()
-    console.print(f"[green]✓ Ready - {collection.count()} chunks indexed[/green]\n")
-    return llm, embedder, collection
+    index = get_or_create_index()
+    count = _get_index_count(index)
+    suffix = f" - {count} chunks indexed" if count is not None else ""
+    console.print(f"[green]✓ Ready{suffix}[/green]\n")
+    return llm, embedder, index
 
 
 def _print_help() -> None:
@@ -124,15 +109,23 @@ def _print_help() -> None:
     console.print("  [bold]/exit[/bold]                  - quit the assistant")
 
 
-def _print_status(collection) -> None:
+def _print_status(index) -> None:
+    provider = str(config.get("vector_store", {}).get("provider", "chromadb")).strip().lower()
+    count = _get_index_count(index)
+    count_label = f"{count} chunks" if count is not None else "unknown count"
     console.print(f"  [bold]Workspace:[/bold] {Path.cwd()}")
     console.print(f"  [bold]LLM:[/bold]       {config['llm']['provider']} / {config['llm']['model']}")
     console.print(
         f"  [bold]Embedder:[/bold]  {config['embeddings']['provider']} / {config['embeddings']['model']}"
     )
-    console.print(
-        f"  [bold]ChromaDB:[/bold]  {config['chromadb']['collection_name']} ({collection.count()} chunks)"
-    )
+    if provider == "qdrant":
+        console.print(
+            f"  [bold]Qdrant:[/bold]    {config['qdrant']['collection_name']} ({count_label})"
+        )
+    else:
+        console.print(
+            f"  [bold]ChromaDB:[/bold]  {config['chromadb']['collection_name']} ({count_label})"
+        )
 
 
 def _apply_target_directory(target_arg: str | None) -> bool:
@@ -226,8 +219,10 @@ def run(argv: list[str] | None = None) -> int:
 
     if args.index_target is not None:
         try:
-            collection = index_codebase(str(Path.cwd()))
-            console.print(f"[green]✓ Ready - {collection.count()} chunks indexed[/green]")
+            index = get_indexer()(str(Path.cwd()), force=True)
+            count = _get_index_count(index)
+            suffix = f" - {count} chunks indexed" if count is not None else ""
+            console.print(f"[green]✓ Ready{suffix}[/green]")
             return 0
         except Exception as exc:
             logger.error("Indexing failed: %s", exc)
@@ -235,7 +230,7 @@ def run(argv: list[str] | None = None) -> int:
             return 1
 
     try:
-        llm, _embedder, collection = initialize()
+        llm, _embedder, index = initialize()
         agent = build_agent(llm)
     except Exception as exc:
         logger.error("Initialization failed: %s", exc)
@@ -273,7 +268,7 @@ def run(argv: list[str] | None = None) -> int:
             _print_help()
 
         elif lowered == "/status":
-            _print_status(collection)
+            _print_status(index)
 
         elif lowered == "/ask" or lowered.startswith("/ask "):
             question = user_input[4:].strip()
@@ -284,7 +279,7 @@ def run(argv: list[str] | None = None) -> int:
 
         elif lowered == "/show_semantic_index":
             logger.info("Showing semantic index")
-            show_semantic_index(collection)
+            show_semantic_index(index)
 
         elif lowered == "/index" or lowered.startswith("/index "):
             target = user_input[6:].strip() or str(Path.cwd())
@@ -299,8 +294,10 @@ def run(argv: list[str] | None = None) -> int:
             logger.info("Index command received: %s", target_path)
             console.print(f"[dim]Indexing codebase at '{target_path}'...[/dim]")
             try:
-                collection = index_codebase(str(target_path))
-                console.print(f"[green]✓ Ready - {collection.count()} chunks indexed[/green]")
+                index = get_indexer()(str(target_path), force=True)
+                count = _get_index_count(index)
+                suffix = f" - {count} chunks indexed" if count is not None else ""
+                console.print(f"[green]✓ Ready{suffix}[/green]")
             except Exception as exc:
                 logger.error("Indexing failed: %s", exc)
                 console.print(f"[red]Indexing error: {_format_runtime_error(exc)}[/red]")

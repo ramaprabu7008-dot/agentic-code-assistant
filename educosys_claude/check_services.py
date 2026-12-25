@@ -65,6 +65,26 @@ def check_chromadb_and_embeddings() -> tuple[str, str]:
         return "[red]FAILED[/red]", str(exc)[:80]
 
 
+def check_qdrant() -> tuple[str, str]:
+    from qdrant_client import QdrantClient
+
+    url = os.getenv("QDRANT_URL", "").strip() or "http://localhost:6333"
+    api_key = os.getenv("QDRANT_API_KEY", "").strip() or None
+    collection_name = os.getenv("QDRANT_COLLECTION", "codebase")
+    try:
+        client = QdrantClient(url=url, api_key=api_key, timeout=3, check_compatibility=False)
+        cols = [c.name for c in client.get_collections().collections]
+        return "[green]READY[/green]", f"{url} (collections={cols or ['none']}, target='{collection_name}')"
+    except Exception as exc:
+        msg = str(exc)
+        if "Connection" in type(exc).__name__ or "refused" in msg.lower() or "6333" in msg:
+            return (
+                "[yellow]STOPPED[/yellow]",
+                f"{url} offline -> open Docker Desktop & run: docker compose up -d qdrant",
+            )
+        return "[red]FAILED[/red]", msg[:80]
+
+
 def check_elasticsearch() -> tuple[str, str]:
     from elasticsearch import Elasticsearch
 
@@ -126,6 +146,7 @@ def main() -> None:
     checks = [
         ("Ollama LLM", check_ollama_llm),
         ("ChromaDB + Embeddings", check_chromadb_and_embeddings),
+        ("Qdrant", check_qdrant),
         ("Elasticsearch", check_elasticsearch),
         ("Neo4j", check_neo4j),
         ("LangSmith", check_langsmith),

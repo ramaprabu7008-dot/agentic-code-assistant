@@ -5,6 +5,7 @@
 
 # Local vector stores & databases
 .chromadb/
+.qdrant/
 *.sqlite3
 *.db
 

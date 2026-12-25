@@ -4,7 +4,7 @@ from typing import Any
 
 from langchain.tools import tool
 
-from educosys_claude.context.retrievers.semantic_chroma import retrieve
+from educosys_claude.context.retrievers.factory import get_retriever
 from educosys_claude.observability.logger import get_logger
 
 logger = get_logger(__name__)
@@ -25,7 +25,7 @@ def search_codebase(query: str) -> str:
     Use this tool whenever you need to find code related to a question.
     """
     logger.info("Tool called: search_codebase with query: %s", query)
-    chunks = retrieve(query, k=5)
+    chunks = get_retriever()(query, k=5)
 
     if not chunks:
         return "No relevant code found."

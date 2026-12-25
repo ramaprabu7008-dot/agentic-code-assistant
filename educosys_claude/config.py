@@ -16,11 +16,25 @@ class _ProviderModelConfig(BaseModel):
     temperature: float = 0.0
 
 
+class _VectorStoreConfig(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    provider: str = Field(default="chromadb", min_length=1)
+
+
 class _ChromaConfig(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     persist_dir: str = ".chromadb/"
     collection_name: str = Field(default="codebase", min_length=1)
+
+
+class _QdrantConfig(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    collection_name: str = Field(default="codebase", min_length=1)
+    url: str | None = None
+    persist_dir: str = ".qdrant/"
 
 
 class _ElasticConfig(BaseModel):
@@ -44,7 +58,9 @@ class AppConfig(BaseModel):
 
     llm: _ProviderModelConfig
     embeddings: _ProviderModelConfig
+    vector_store: _VectorStoreConfig = Field(default_factory=_VectorStoreConfig)
     chromadb: _ChromaConfig = Field(default_factory=_ChromaConfig)
+    qdrant: _QdrantConfig = Field(default_factory=_QdrantConfig)
     elasticsearch: _ElasticConfig = Field(default_factory=_ElasticConfig)
     neo4j: _Neo4jConfig = Field(default_factory=_Neo4jConfig)
 

@@ -3,7 +3,7 @@ from pathlib import Path
 import chromadb
 
 from educosys_claude.context.indexers.code_parser import ParsedChunk
-from educosys_claude.context.indexers.semantic_chroma import _prepare_chunks, index_codebase
+from educosys_claude.context.indexers.semantic_chroma import _prepare_chunks, index_codebase, show_index
 from educosys_claude.context.retrievers.semantic_chroma import retrieve
 
 
@@ -59,12 +59,19 @@ def test_index_retrieve_and_stale_pruning(tmp_path: Path):
     assert retrieve("   ", k=5, collection=col, embedder=embedder) == []
     assert retrieve("auth", k=0, collection=col, embedder=embedder) == []
 
-    # Remove legacy_token from auth/service.py and re-index ONLY auth subdir
+    # Default force=False skips re-indexing when collection already has chunks
+    skipped = index_codebase(str(sub_a), collection=col, embedder=embedder)
+    assert skipped.count() == 3
+
+    # Remove legacy_token from auth/service.py and force re-index ONLY auth subdir
     auth_file.write_text("def authenticate_user():\n    return 'auth login'\n", encoding="utf-8")
-    index_codebase(str(sub_a), collection=col, embedder=embedder)
+    index_codebase(str(sub_a), force=True, collection=col, embedder=embedder)
 
     remaining_names = {m["name"] for m in (col.get(include=["metadatas"])["metadatas"] or []) if m}
     assert remaining_names == {"authenticate_user", "charge_invoice"}
+
+    # Ensure show_index runs cleanly without errors
+    show_index(col)
 
 
 def test_retrieve_handles_none_metadata(tmp_path: Path):

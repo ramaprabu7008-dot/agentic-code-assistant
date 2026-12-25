@@ -8,8 +8,14 @@ embeddings:
   base_url: http://localhost:11434/v1
   model: nomic-embed-text
 
+vector_store:
+  provider: qdrant
+
 chromadb:
   persist_dir: .chromadb/
+  collection_name: codebase
+
+qdrant:
   collection_name: codebase
 
 elasticsearch:

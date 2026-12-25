@@ -141,14 +141,23 @@ def index_codebase(
     repo_path: str,
     batch_size: int = _DEFAULT_BATCH_SIZE,
     *,
+    force: bool = False,
     prune_stale: bool = True,
     collection: chromadb.Collection | None = None,
     embedder: Any = None,
 ) -> chromadb.Collection:
-    """Parse source files in repo_path, batch-embed chunks, and store in ChromaDB."""
+    """Parse source files in repo_path, batch-embed chunks, and store in ChromaDB.
+
+    Skips re-indexing if the target collection already has data unless force=True.
+    """
     active_embedder = embedder if embedder is not None else get_embedder()
     target_collection = collection if collection is not None else get_chroma_collection()
     effective_batch_size = max(1, batch_size)
+
+    existing_count = target_collection.count()
+    if not force and existing_count > 0:
+        logger.info("Loaded existing index with %d chunks", existing_count)
+        return target_collection
 
     resolved_root_path = Path(repo_path).resolve()
     resolved_root = str(resolved_root_path)
@@ -189,3 +198,40 @@ def index_codebase(
         target_collection.count(),
     )
     return target_collection
+
+
+def show_index(collection: chromadb.Collection) -> None:
+    """Display all documents stored in the ChromaDB collection."""
+    from rich.console import Console
+    from rich.markup import escape
+
+    console = Console()
+    results = collection.get(include=["documents", "metadatas", "embeddings"])
+    docs = results.get("documents") or []
+    metas = results.get("metadatas") or []
+    embs = results.get("embeddings")
+    if embs is None:
+        embs = [[] for _ in docs]
+
+    console.print(f"\n[bold]Semantic Index (ChromaDB) - {collection.count()} chunks[/bold]\n")
+
+    for idx, (doc, meta, emb) in enumerate(zip(docs, metas, embs, strict=False)):
+        info = meta or {}
+        source = escape(str(info.get("source", "?")))
+        name = escape(str(info.get("name", "?")))
+        chunk_type = escape(str(info.get("type", "?")))
+        start_line = info.get("start_line", "?")
+        end_line = info.get("end_line", "?")
+        code_preview = escape((doc or "")[:300])
+        emb_list = emb if isinstance(emb, list) else (emb.tolist() if hasattr(emb, "tolist") else list(emb or []))
+
+        console.print(f"[bold cyan]--- Chunk {idx + 1} -----------------------------------------------[/bold cyan]")
+        console.print(f"  File     : {source}")
+        console.print(f"  Name     : {name} ({chunk_type})")
+        console.print(f"  Lines    : {start_line} - {end_line}")
+        if len(emb_list) > 0:
+            preview_dims = ", ".join(f"{float(v):.4f}" for v in emb_list[:5])
+            console.print(f"  Embedding: [{preview_dims}...] ({len(emb_list)} dims)")
+        else:
+            console.print("  Embedding: (not stored)")
+        console.print(f"  Code     :\n[dim]{code_preview}[/dim]\n")

@@ -1,6 +1,6 @@
 # Educosys Claude (`claud-project-1`)
 
-An Agentic RAG codebase assistant powered by Tree-sitter AST parsing, ChromaDB semantic search, and LangChain tool-calling agents (running locally with Ollama or configured cloud providers).
+An Agentic RAG codebase assistant powered by Tree-sitter AST parsing, vector semantic search (Qdrant / ChromaDB), and LangChain tool-calling agents (running locally with Ollama or configured cloud providers).
 
 ## Architecture
 
@@ -13,14 +13,18 @@ educosys_claude/
 ├── context/
 │   ├── indexers/
 │   │   ├── code_parser.py      # Tree-sitter AST + line-window chunker
-│   │   └── semantic_chroma.py  # Batched embeddings + ChromaDB upsert & stale pruning
+│   │   ├── factory.py          # Config-driven indexer & inspector dispatch
+│   │   ├── semantic_chroma.py  # Batched embeddings + ChromaDB upsert & stale pruning
+│   │   └── semantic_qdrant.py  # Batched embeddings + Qdrant Docker/Cloud indexing
 │   └── retrievers/
-│       └── semantic_chroma.py  # Top-k semantic retrieval against ChromaDB
+│       ├── factory.py          # Config-driven semantic retriever dispatch
+│       ├── semantic_chroma.py  # Top-k semantic retrieval against ChromaDB
+│       └── semantic_qdrant.py  # Top-k semantic retrieval against Qdrant
 ├── llm/
 │   └── factory.py          # Provider factory (Ollama / OpenAI / Anthropic / HuggingFace)
 ├── observability/
 │   └── logger.py           # Configurable logging (`EDUCOSYS_LOG_LEVEL` / `--verbose`)
-├── check_services.py       # Stack health check (Ollama, ChromaDB, Elasticsearch, Neo4j, LangSmith)
+├── check_services.py       # Stack health check (Ollama, ChromaDB, Qdrant, Elasticsearch, Neo4j, LangSmith)
 ├── config.py               # Pydantic-validated YAML config loader
 ├── config.yaml             # Model & store settings
 └── main.py                 # CLI entrypoint & interactive REPL
@@ -35,7 +39,7 @@ educosys_claude/
   ollama pull qwen3:8b
   ollama pull nomic-embed-text
   ```
-- **Docker** *(optional, for `docker-compose.yml` Elasticsearch + Neo4j stack checks)*
+- **Docker** *(for `docker-compose.yml` Qdrant vector DB + Elasticsearch + Neo4j stack)*
 
 ## Installation & Setup
 
@@ -78,7 +82,7 @@ educosys_claude /path/to/another/project
 | `/ask <question>` | Ask the agent a question about the current codebase |
 | `/index [path]` | Re-index the codebase (and prune stale deleted/renamed chunks) |
 | `/show_semantic_index` | Inspect indexed chunks, metadata, and embedding previews |
-| `/status` | Show active workspace, LLM, embedder, and ChromaDB count |
+| `/status` | Show active workspace, LLM, embedder, and vector store index count |
 | `/help` | Display available commands |
 | `/exit` | Exit the assistant |
 

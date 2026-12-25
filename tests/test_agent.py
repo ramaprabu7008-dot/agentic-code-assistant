@@ -6,23 +6,25 @@ from educosys_claude.agent import orchestrator, tools
 def test_search_codebase_formats_results_and_handles_empty(monkeypatch):
     assert tools.search_codebase.invoke({"query": "   "}) == "No relevant code found."
 
-    monkeypatch.setattr(tools, "retrieve", lambda query, k=5: [])
+    monkeypatch.setattr(tools, "get_retriever", lambda: (lambda query, k=5: []))
     assert tools.search_codebase.invoke({"query": "missing"}) == "No relevant code found."
 
     monkeypatch.setattr(
         tools,
-        "retrieve",
-        lambda query, k=5: [
-            {
-                "source": "app.py",
-                "start_line": 1,
-                "end_line": 4,
-                "type": "function",
-                "name": "hello",
-                "content": "def hello():\n    return 1",
-                "distance": 0.12,
-            }
-        ],
+        "get_retriever",
+        lambda: (
+            lambda query, k=5: [
+                {
+                    "source": "app.py",
+                    "start_line": 1,
+                    "end_line": 4,
+                    "type": "function",
+                    "name": "hello",
+                    "content": "def hello():\n    return 1",
+                    "distance": 0.12,
+                }
+            ]
+        ),
     )
     out = tools.search_codebase.invoke({"query": "hello"})
     assert "File: app.py (lines 1-4)" in out

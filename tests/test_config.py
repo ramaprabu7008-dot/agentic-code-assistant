@@ -10,7 +10,9 @@ def test_load_default_config():
     assert cfg["llm"]["provider"]
     assert cfg["llm"]["model"]
     assert cfg["embeddings"]["provider"]
+    assert cfg["vector_store"]["provider"] == "qdrant"
     assert cfg["chromadb"]["collection_name"]
+    assert cfg["qdrant"]["collection_name"] == "codebase"
 
 
 def test_load_config_validates_missing_file(tmp_path: Path):
@@ -35,3 +37,9 @@ def test_load_config_preserves_extra_keys(tmp_path: Path):
     )
     cfg = load_config(custom)
     assert cfg["custom_feature"]["enabled"] is True
+
+
+def test_qdrant_package_available():
+    from langchain_qdrant import QdrantVectorStore
+
+    assert QdrantVectorStore is not None
