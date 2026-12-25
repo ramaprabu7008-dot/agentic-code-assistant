@@ -3,26 +3,44 @@ from __future__ import annotations
 from typing import Any
 
 from langchain.agents import create_agent
+from langgraph.checkpoint.memory import InMemorySaver
 
-from educosys_claude.agent.tools import search_codebase
+from educosys_claude.agent.tools import (
+    list_files,
+    query_code_graph,
+    read_file,
+    search_codebase,
+    search_exact,
+)
 from educosys_claude.llm.factory import get_llm
 from educosys_claude.observability.logger import get_logger
 
 logger = get_logger(__name__)
 
 SYSTEM_PROMPT = """You are a senior software engineer with deep knowledge of the codebase.
-Always use the search_codebase tool before answering any question.
-Reference specific file names, function names and line numbers in your answers.
+Use the available tools before answering questions:
+- search_codebase: semantic search by meaning or concept
+- search_exact: exact symbol, keyword, or config key lookup
+- query_code_graph: imports, callers, and call relationships
+- list_files / read_file: inspect project layout and exact source lines
+Reference specific file names, function names, and line numbers in your answers.
 If you cannot find the answer in the codebase, say so explicitly."""
 
 
-def build_agent(llm: Any = None):
+def build_agent(
+    llm: Any = None,
+    *,
+    use_memory: bool = True,
+    checkpointer: Any = None,
+):
     """Create and return a LangChain tool-calling agent for codebase QA."""
     active_llm = llm if llm is not None else get_llm()
-    tools = [search_codebase]
-    logger.info("Creating agent")
+    active_checkpointer = checkpointer if checkpointer is not None else (InMemorySaver() if use_memory else None)
+    tools = [search_codebase, search_exact, query_code_graph, list_files, read_file]
+    logger.info("Creating agent (memory=%s)", active_checkpointer is not None)
     return create_agent(
         active_llm,
         tools=tools,
         system_prompt=SYSTEM_PROMPT,
+        checkpointer=active_checkpointer,
     )

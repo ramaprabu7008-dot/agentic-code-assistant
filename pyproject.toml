@@ -1,7 +1,8 @@
 [project]
 name = "claud-project-1"
 version = "0.1.0"
-description = ""
+description = "Local Agentic RAG codebase assistant using Tree-sitter AST parsing, LangChain agents, Ollama, Qdrant, Elasticsearch, and Neo4j"
+readme = "README.md"
 authors = [
     {name = "Ramaprabu",email = "ramaprabu7008@gmail.com"}
 ]

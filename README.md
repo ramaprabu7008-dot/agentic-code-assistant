@@ -1,109 +1,144 @@
-# Educosys Claude (`claud-project-1`)
+# Agentic Code Assistant (`educosys_claude`)
 
-An Agentic RAG codebase assistant powered by Tree-sitter AST parsing, vector semantic search (Qdrant / ChromaDB), and LangChain tool-calling agents (running locally with Ollama or configured cloud providers).
+[![CI](https://github.com/ramaprabu7008-dot/agentic-code-assistant/actions/workflows/ci.yml/badge.svg)](https://github.com/ramaprabu7008-dot/agentic-code-assistant/actions/workflows/ci.yml)
+![Python 3.13+](https://img.shields.io/badge/python-3.13%2B-blue.svg)
+![Linted with Ruff](https://img.shields.io/badge/linter-ruff-purple.svg)
+![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)
 
-## Architecture
+A local, privacy-first **Agentic RAG codebase assistant** CLI built with Python, Tree-sitter AST parsing, LangChain tool-calling agents (with conversation memory and token streaming), Ollama, Qdrant / ChromaDB, Elasticsearch, and Neo4j.
+
+## How It Works
+
+```mermaid
+flowchart LR
+    Repo["Target Codebase"] --> Parser["Tree-sitter AST + Python AST Parser"]
+    Parser --> Qdrant["Semantic Vector DB (Qdrant / ChromaDB)"]
+    Parser --> ES["Lexical Search (Elasticsearch)"]
+    Parser --> Neo4j["Code Dependency Graph (Neo4j)"]
+
+    User["Developer Question (/ask)"] --> Agent["LangChain Agent + InMemorySaver"]
+    Agent --> Qdrant
+    Agent --> ES
+    Agent --> Neo4j
+    Agent --> Tools["Workspace Tools (list_files / read_file)"]
+    Agent --> Stream["Streamed Answer (Ollama qwen3:8b / OpenAI / Anthropic)"]
+```
+
+## Features
+
+- **Multi-language AST Parsing:** Extracts functions, classes, methods, and sliding-window text chunks via `tree-sitter`.
+- **Configurable Vector Stores:** Switch cleanly between **Qdrant** (Docker or Cloud) and **ChromaDB** via `config.yaml`.
+- **Hybrid Retrieval & Code Graph Tools:**
+  - `search_codebase`: Semantic vector search (`Qdrant` / `ChromaDB`).
+  - `search_exact`: Fast keyword/symbol search (`Elasticsearch`).
+  - `query_code_graph`: Imports, symbol definitions, and function call relationships (`Neo4j`).
+  - `list_files` / `read_file`: Safe workspace-scoped inspection with line numbers.
+- **Interactive CLI & Global Usage:** Install with `pipx` and run inside *any* project folder with live token streaming and multi-turn conversation memory (`/clear` to reset).
+- **Observability:** Structured logging (`--verbose` / `EDUCOSYS_LOG_LEVEL`) and optional **LangSmith** tracing.
+
+## Project Structure
 
 ```text
 educosys_claude/
 ├── agent/
-│   ├── factory.py          # System prompt + create_agent() builder
-│   ├── orchestrator.py     # Query handler invoking the compiled agent
-│   └── tools.py            # @tool search_codebase semantic lookup tool
+│   ├── factory.py              # Tool-calling agent builder + InMemorySaver checkpointer
+│   ├── orchestrator.py         # Query execution & live token streaming
+│   └── tools.py                # search_codebase, search_exact, query_code_graph, list_files, read_file
 ├── context/
 │   ├── indexers/
 │   │   ├── code_parser.py      # Tree-sitter AST + line-window chunker
-│   │   ├── factory.py          # Config-driven indexer & inspector dispatch
+│   │   ├── factory.py          # Config-driven vector indexer & inspector dispatch
+│   │   ├── semantic_qdrant.py  # Batched embeddings + Qdrant Docker/Cloud indexing
 │   │   ├── semantic_chroma.py  # Batched embeddings + ChromaDB upsert & stale pruning
-│   │   └── semantic_qdrant.py  # Batched embeddings + Qdrant Docker/Cloud indexing
+│   │   ├── lexical_es.py       # Elasticsearch keyword indexer
+│   │   └── graph_neo4j.py      # Neo4j File/Symbol/IMPORTS/CALLS graph indexer
 │   └── retrievers/
 │       ├── factory.py          # Config-driven semantic retriever dispatch
-│       ├── semantic_chroma.py  # Top-k semantic retrieval against ChromaDB
-│       └── semantic_qdrant.py  # Top-k semantic retrieval against Qdrant
+│       ├── semantic_qdrant.py  # Top-k vector search against Qdrant
+│       ├── semantic_chroma.py  # Top-k vector search against ChromaDB
+│       ├── lexical_es.py       # Ranked multi-match lookup in Elasticsearch
+│       └── graph_neo4j.py      # Cypher relation queries in Neo4j
 ├── llm/
-│   └── factory.py          # Provider factory (Ollama / OpenAI / Anthropic / HuggingFace)
+│   └── factory.py              # LLM & embedding provider factory (Ollama / OpenAI / Anthropic / HF)
 ├── observability/
-│   └── logger.py           # Configurable logging (`EDUCOSYS_LOG_LEVEL` / `--verbose`)
-├── check_services.py       # Stack health check (Ollama, ChromaDB, Qdrant, Elasticsearch, Neo4j, LangSmith)
-├── config.py               # Pydantic-validated YAML config loader
-├── config.yaml             # Model & store settings
-└── main.py                 # CLI entrypoint & interactive REPL
+│   └── logger.py               # Configurable logging
+├── check_services.py           # Rich stack health check (Ollama, ChromaDB, Qdrant, ES, Neo4j, LangSmith)
+├── config.py                   # Pydantic-validated YAML config loader
+├── config.yaml                 # Model & datastore configuration
+└── main.py                     # CLI entrypoint & interactive REPL
 ```
 
 ## Prerequisites
 
 - **Python**: `>=3.13,<4.0`
-- **Poetry**: `poetry` for dependency management
-- **Ollama** (default local setup):
+- **Poetry**: dependency management (`poetry`)
+- **Docker**: runs **Qdrant**, **Elasticsearch**, and **Neo4j** locally via `docker-compose.yml`
+- **Ollama** (default local models):
   ```bash
   ollama pull qwen3:8b
   ollama pull nomic-embed-text
   ```
-- **Docker** *(for `docker-compose.yml` Qdrant vector DB + Elasticsearch + Neo4j stack)*
 
 ## Installation & Setup
 
 1. Clone the repository and install dependencies:
    ```bash
+   git clone https://github.com/ramaprabu7008-dot/agentic-code-assistant.git
+   cd agentic-code-assistant
    poetry install
    ```
-2. Copy `.env.example` to `.env` and fill in any optional keys (such as `LANGSMITH_API_KEY`):
+2. Start local Docker services (Qdrant + Elasticsearch + Neo4j):
+   ```bash
+   docker compose up -d
+   ```
+   > Qdrant Dashboard UI is available locally at `http://localhost:6333/dashboard`.
+3. Create `.env` from `.env.example` (never commit `.env` to Git):
    ```bash
    cp .env.example .env
    ```
-   > Never commit `.env` or `.chromadb/` to Git — both are excluded in `.gitignore`.
-3. Verify local services:
+4. Verify all services:
    ```bash
    poetry run check_services
    ```
-4. *(Optional)* Install globally across all projects using `pipx`:
+5. *(Optional)* Install globally across all repositories using `pipx`:
    ```bash
    pipx install -e .
    ```
 
 ## Usage
 
-### Interactive Mode
-
-Run inside the repo or from any other project directory (creates an isolated `.chromadb/` per workspace):
+### Interactive REPL
 
 ```bash
 poetry run educosys_claude
-# Or globally after pipx install, inside any project folder:
-educosys_claude
-# Or target a specific directory:
+# Or target any external repository:
 educosys_claude /path/to/another/project
 ```
 
-### REPL Commands
-
 | Command | Description |
 | --- | --- |
-| `/ask <question>` | Ask the agent a question about the current codebase |
-| `/index [path]` | Re-index the codebase (and prune stale deleted/renamed chunks) |
-| `/show_semantic_index` | Inspect indexed chunks, metadata, and embedding previews |
-| `/status` | Show active workspace, LLM, embedder, and vector store index count |
-| `/help` | Display available commands |
-| `/exit` | Exit the assistant |
+| `/ask <question>` | Stream an AI answer grounded in indexed code & tools |
+| `/index [path]` | Re-index semantic (Qdrant/Chroma), lexical (ES), and graph (Neo4j) stores |
+| `/show_semantic_index` | Inspect stored chunks, metadata, and embedding vector previews |
+| `/status` | Show workspace, session ID, models, and indexed chunk count |
+| `/clear` | Reset conversation memory for a fresh session |
+| `/help` | List all interactive commands |
+| `/exit` | Quit the assistant |
 
 ### Non-Interactive CLI Flags
 
 ```bash
-educosys_claude --ask "Where is configuration loaded?"
-educosys_claude --index /path/to/project
+educosys_claude --index .
+educosys_claude --ask "How does get_indexer choose between Qdrant and ChromaDB?"
 educosys_claude --verbose
 educosys_claude --version
 ```
 
-## Configuration
-
-- Model providers and stores are configured in `educosys_claude/config.yaml` and validated by `educosys_claude/config.py`.
-- Runtime secrets and tracing flags (`LANGSMITH_TRACING`, `LANGSMITH_API_KEY`, `EDUCOSYS_LOG_LEVEL`) live in `.env`.
-
 ## Development & Tests
 
-Run the offline test suite:
+Run linting and the offline unit test suite:
 
 ```bash
-poetry run pytest
+poetry run ruff check educosys_claude tests
+poetry run pytest -v
 ```

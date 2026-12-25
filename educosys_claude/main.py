@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import argparse
 import os
+import sys
+import uuid
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as pkg_version
 from pathlib import Path
 
 from dotenv import load_dotenv
 from rich.console import Console
-from rich.markdown import Markdown
 from rich.prompt import Prompt
 
 # Load .env before importing package modules so env-dependent SDKs pick up settings.
@@ -18,9 +19,11 @@ if _PACKAGE_ENV.is_file():
     load_dotenv(dotenv_path=_PACKAGE_ENV, override=False)
 
 from educosys_claude.agent.factory import build_agent
-from educosys_claude.agent.orchestrator import handle_query
+from educosys_claude.agent.orchestrator import stream_query
 from educosys_claude.config import config
 from educosys_claude.context.indexers.factory import get_index_inspector, get_indexer
+from educosys_claude.context.indexers.graph_neo4j import index_codebase as index_graph
+from educosys_claude.context.indexers.lexical_es import index_codebase as index_lexical
 from educosys_claude.llm.factory import get_embedder, get_llm
 from educosys_claude.observability.logger import configure_logging, get_logger
 
@@ -65,12 +68,29 @@ def _get_index_count(index) -> int | None:
     return None
 
 
+def _sync_secondary_indexes(repo_path: str, *, force: bool = False) -> None:
+    """Best-effort sync of Elasticsearch lexical index and Neo4j code graph."""
+    try:
+        es_count = index_lexical(repo_path, force=force)
+        logger.info("Elasticsearch index synced (%d chunks)", es_count)
+    except Exception as exc:
+        logger.warning("Skipping Elasticsearch sync (service offline or unavailable): %s", exc)
+
+    try:
+        graph_counts = index_graph(repo_path, force=force)
+        logger.info("Neo4j code graph synced (%s)", graph_counts)
+    except Exception as exc:
+        logger.warning("Skipping Neo4j sync (service offline or unavailable): %s", exc)
+
+
 def get_or_create_index():
     """Load existing vector store index or index the current working directory."""
     repo_path = str(Path.cwd())
     logger.info("Checking index for: %s", repo_path)
     console.print(f"[dim]Checking index for {repo_path}...[/dim]")
-    return get_indexer()(repo_path)
+    index = get_indexer()(repo_path)
+    _sync_secondary_indexes(repo_path, force=False)
+    return index
 
 
 def show_semantic_index(index) -> None:
@@ -102,18 +122,20 @@ def initialize():
 def _print_help() -> None:
     console.print("[yellow]Available commands:[/yellow]")
     console.print("  [bold]/ask <question>[/bold]        - ask a question about the codebase")
-    console.print("  [bold]/index [path][/bold]          - index or re-index a codebase")
+    console.print("  [bold]/index [path][/bold]          - index or re-index vector, lexical & graph stores")
     console.print("  [bold]/show_semantic_index[/bold]   - show all chunks in the semantic index")
     console.print("  [bold]/status[/bold]                - show current workspace, models, and index count")
+    console.print("  [bold]/clear[/bold]                 - start a fresh conversation memory session")
     console.print("  [bold]/help[/bold]                  - show this command list")
     console.print("  [bold]/exit[/bold]                  - quit the assistant")
 
 
-def _print_status(index) -> None:
+def _print_status(index, thread_id: str = "default") -> None:
     provider = str(config.get("vector_store", {}).get("provider", "chromadb")).strip().lower()
     count = _get_index_count(index)
     count_label = f"{count} chunks" if count is not None else "unknown count"
     console.print(f"  [bold]Workspace:[/bold] {Path.cwd()}")
+    console.print(f"  [bold]Session:[/bold]   {thread_id}")
     console.print(f"  [bold]LLM:[/bold]       {config['llm']['provider']} / {config['llm']['model']}")
     console.print(
         f"  [bold]Embedder:[/bold]  {config['embeddings']['provider']} / {config['embeddings']['model']}"
@@ -188,17 +210,22 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _execute_ask(question: str, agent) -> None:
+def _execute_ask(question: str, agent, thread_id: str = "default") -> None:
     logger.info("Ask command received: %s", question)
-    console.print(f"[dim]Searching for: {question}...[/dim]")
+    console.print(f"[dim]Searching for: {question}...[/dim]\n")
     try:
-        answer = handle_query(question, agent=agent)
-        console.print()
-        console.print(Markdown(answer))
-        console.print()
+        has_output = False
+        for token in stream_query(question, thread_id=thread_id, agent=agent):
+            console.print(token, end="", markup=False, highlight=False)
+            sys.stdout.flush()
+            has_output = True
+        if has_output:
+            console.print("\n")
+        else:
+            console.print("[yellow]No response generated.[/yellow]\n")
     except Exception as exc:
         logger.error("Query failed: %s", exc)
-        console.print(f"[red]Query error: {_format_runtime_error(exc)}[/red]")
+        console.print(f"\n[red]Query error: {_format_runtime_error(exc)}[/red]")
 
 
 def run(argv: list[str] | None = None) -> int:
@@ -220,6 +247,7 @@ def run(argv: list[str] | None = None) -> int:
     if args.index_target is not None:
         try:
             index = get_indexer()(str(Path.cwd()), force=True)
+            _sync_secondary_indexes(str(Path.cwd()), force=True)
             count = _get_index_count(index)
             suffix = f" - {count} chunks indexed" if count is not None else ""
             console.print(f"[green]✓ Ready{suffix}[/green]")
@@ -237,12 +265,14 @@ def run(argv: list[str] | None = None) -> int:
         console.print(f"[red]Startup error: {_format_runtime_error(exc)}[/red]")
         return 1
 
+    thread_id = uuid.uuid4().hex[:8]
+
     if args.question is not None:
         cleaned_question = args.question.strip()
         if not cleaned_question:
             console.print("[yellow]Please provide a non-empty question with --ask.[/yellow]")
             return 1
-        _execute_ask(cleaned_question, agent)
+        _execute_ask(cleaned_question, agent, thread_id=thread_id)
         return 0
 
     console.print("Type [bold]'/help'[/bold] for commands or [bold]'/exit'[/bold] to quit\n")
@@ -268,14 +298,18 @@ def run(argv: list[str] | None = None) -> int:
             _print_help()
 
         elif lowered == "/status":
-            _print_status(index)
+            _print_status(index, thread_id=thread_id)
+
+        elif lowered in ("/clear", "/new"):
+            thread_id = uuid.uuid4().hex[:8]
+            console.print(f"[dim]Started fresh conversation session ({thread_id}).[/dim]")
 
         elif lowered == "/ask" or lowered.startswith("/ask "):
             question = user_input[4:].strip()
             if not question:
                 console.print("[yellow]Please provide a question after /ask.[/yellow]")
                 continue
-            _execute_ask(question, agent)
+            _execute_ask(question, agent, thread_id=thread_id)
 
         elif lowered == "/show_semantic_index":
             logger.info("Showing semantic index")
@@ -295,6 +329,7 @@ def run(argv: list[str] | None = None) -> int:
             console.print(f"[dim]Indexing codebase at '{target_path}'...[/dim]")
             try:
                 index = get_indexer()(str(target_path), force=True)
+                _sync_secondary_indexes(str(target_path), force=True)
                 count = _get_index_count(index)
                 suffix = f" - {count} chunks indexed" if count is not None else ""
                 console.print(f"[green]✓ Ready{suffix}[/green]")

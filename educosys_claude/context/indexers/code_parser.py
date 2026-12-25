@@ -73,6 +73,7 @@ DEFAULT_SKIP_DIRS: frozenset[str] = frozenset({
     "__pycache__",
     ".git",
     ".chromadb",
+    ".qdrant",
     ".pytest_cache",
     ".mypy_cache",
     ".ruff_cache",
@@ -80,6 +81,7 @@ DEFAULT_SKIP_DIRS: frozenset[str] = frozenset({
     "node_modules",
     "dist",
     "build",
+    "modernize",
 })
 
 _thread_local = threading.local()
