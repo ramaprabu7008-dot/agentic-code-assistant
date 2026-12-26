@@ -41,7 +41,7 @@ def _accepts_config(method: Any) -> bool:
     return "config" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
 
 
-def handle_query(question: str, *, thread_id: str = "default", agent: Any = None) -> str:
+def handle_query(question: str, thread_id: str = "default", *, agent: Any = None) -> str:
     """Entry point for user queries - runs the compiled agent and returns its answer."""
     cleaned = question.strip()
     if not cleaned:
@@ -58,7 +58,7 @@ def handle_query(question: str, *, thread_id: str = "default", agent: Any = None
     return _extract_text(response["messages"][-1].content)
 
 
-def stream_query(question: str, *, thread_id: str = "default", agent: Any = None) -> Iterator[str]:
+def stream_query(question: str, thread_id: str = "default", *, agent: Any = None) -> Iterator[str]:
     """Stream text tokens from the compiled agent, falling back to single-shot invoke."""
     cleaned = question.strip()
     if not cleaned:

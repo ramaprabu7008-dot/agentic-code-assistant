@@ -89,20 +89,24 @@ def test_stream_query_filters_tool_messages():
     assert tokens == ["Hello ", "world!"]
 
 
-def test_build_agent_attaches_memory_checkpointer():
+def test_build_agent_attaches_memory_checkpointer(tmp_path: Path, monkeypatch):
+    monkeypatch.setitem(factory.get_checkpointer.__globals__["config"]["memory"], "db_path", str(tmp_path / "m.db"))
     fake_llm = GenericFakeChatModel(messages=iter([AIMessage(content="ok")]))
     agent = factory.build_agent(fake_llm, use_memory=True)
     assert agent.checkpointer is not None
+    assert (tmp_path / "m.db").exists()
+    agent.checkpointer.conn.close()
 
 
 def test_cli_repl_clear_and_streaming_ask(tmp_path: Path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setitem(main.config["memory"], "db_path", str(tmp_path / ".memory" / "memory.db"))
     fake_col = SimpleNamespace(count=lambda: 2)
-    monkeypatch.setattr(main, "initialize", lambda: (object(), object(), fake_col))
+    monkeypatch.setattr(main, "initialize", lambda: (object(), object(), fake_col, "initial-sess"))
     monkeypatch.setattr(main, "build_agent", lambda llm=None: object())
     monkeypatch.setattr(main, "stream_query", lambda q, thread_id="default", agent=None: iter([f"Ans({thread_id})"]))
 
-    commands = iter(["/ask hi", "/clear", "/ask hi again"])
+    commands = iter(["/ask hi", "/session", "/new_session", "/switch custom-id-1", "/ask hi again"])
 
     def _fake_prompt(_prompt):
         try:
@@ -113,4 +117,7 @@ def test_cli_repl_clear_and_streaming_ask(tmp_path: Path, monkeypatch, capsys):
     monkeypatch.setattr(main.Prompt, "ask", _fake_prompt)
     assert main.run([]) == 0
     captured = capsys.readouterr().out
-    assert "Started fresh conversation session" in captured
+    assert "Current session: initial-sess" in captured
+    assert "New session started:" in captured
+    assert "Switched to session: custom-id-1" in captured
+    assert "Ans(custom-id-1)" in captured

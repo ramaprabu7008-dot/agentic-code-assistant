@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-import uuid
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as pkg_version
 from pathlib import Path
@@ -25,6 +24,7 @@ from educosys_claude.context.indexers.factory import get_index_inspector, get_in
 from educosys_claude.context.indexers.graph_neo4j import index_codebase as index_graph
 from educosys_claude.context.indexers.lexical_es import index_codebase as index_lexical
 from educosys_claude.llm.factory import get_embedder, get_llm
+from educosys_claude.memory.session import get_current_session, new_session, switch_session
 from educosys_claude.observability.logger import configure_logging, get_logger
 
 console = Console()
@@ -103,7 +103,7 @@ def show_semantic_index(index) -> None:
 
 
 def initialize():
-    """Bootstrap LLM, embedder, and index before the REPL starts."""
+    """Bootstrap LLM, embedder, index, and session before the REPL starts."""
     llm = get_llm()
     embedder = get_embedder()
     console.print(f"[dim]LLM: {config['llm']['provider']} / {config['llm']['model']}[/dim]")
@@ -118,19 +118,23 @@ def initialize():
     console.print(f"[dim]Vector Store: {config['vector_store']['provider']}{mode_info}[/dim]")
 
     index = get_or_create_index()
+    session_id = get_current_session()
+    console.print(f"[dim]Session: {session_id}[/dim]")
     count = _get_index_count(index)
     suffix = f" - {count} chunks indexed" if count is not None else ""
     console.print(f"[green]✓ Ready{suffix}[/green]\n")
-    return llm, embedder, index
+    return llm, embedder, index, session_id
 
 
 def _print_help() -> None:
     console.print("[yellow]Available commands:[/yellow]")
     console.print("  [bold]/ask <question>[/bold]        - ask a question about the codebase")
     console.print("  [bold]/index [path][/bold]          - index or re-index vector, lexical & graph stores")
-    console.print("  [bold]/show_semantic_index[/bold]   - show all chunks in the semantic index")
+    console.print("  [bold]/show_index[/bold]            - show all chunks in the semantic/hybrid index")
+    console.print("  [bold]/new_session[/bold]           - start a fresh conversation session")
+    console.print("  [bold]/switch <session_id>[/bold]   - resume a past conversation session")
+    console.print("  [bold]/session[/bold]               - show current session ID")
     console.print("  [bold]/status[/bold]                - show current workspace, models, and index count")
-    console.print("  [bold]/clear[/bold]                 - start a fresh conversation memory session")
     console.print("  [bold]/help[/bold]                  - show this command list")
     console.print("  [bold]/exit[/bold]                  - quit the assistant")
 
@@ -264,21 +268,24 @@ def run(argv: list[str] | None = None) -> int:
             return 1
 
     try:
-        llm, _embedder, index = initialize()
+        init_result = initialize()
+        if len(init_result) == 4:
+            llm, _embedder, index, session_id = init_result
+        else:
+            llm, _embedder, index = init_result
+            session_id = get_current_session()
         agent = build_agent(llm)
     except Exception as exc:
         logger.error("Initialization failed: %s", exc)
         console.print(f"[red]Startup error: {_format_runtime_error(exc)}[/red]")
         return 1
 
-    thread_id = uuid.uuid4().hex[:8]
-
     if args.question is not None:
         cleaned_question = args.question.strip()
         if not cleaned_question:
             console.print("[yellow]Please provide a non-empty question with --ask.[/yellow]")
             return 1
-        _execute_ask(cleaned_question, agent, thread_id=thread_id)
+        _execute_ask(cleaned_question, agent, thread_id=session_id)
         return 0
 
     console.print("Type [bold]'/help'[/bold] for commands or [bold]'/exit'[/bold] to quit\n")
@@ -304,20 +311,31 @@ def run(argv: list[str] | None = None) -> int:
             _print_help()
 
         elif lowered == "/status":
-            _print_status(index, thread_id=thread_id)
+            _print_status(index, thread_id=session_id)
 
-        elif lowered in ("/clear", "/new"):
-            thread_id = uuid.uuid4().hex[:8]
-            console.print(f"[dim]Started fresh conversation session ({thread_id}).[/dim]")
+        elif lowered in ("/new_session", "/clear", "/new"):
+            session_id = new_session()
+            console.print(f"[green]New session started: {session_id}[/green]")
+
+        elif lowered == "/switch" or lowered.startswith("/switch "):
+            target = user_input[7:].strip()
+            if not target:
+                console.print("[yellow]Please provide a session ID after /switch.[/yellow]")
+                continue
+            session_id = switch_session(target)
+            console.print(f"[green]Switched to session: {session_id}[/green]")
+
+        elif lowered == "/session":
+            console.print(f"[dim]Current session: {session_id}[/dim]")
 
         elif lowered == "/ask" or lowered.startswith("/ask "):
             question = user_input[4:].strip()
             if not question:
                 console.print("[yellow]Please provide a question after /ask.[/yellow]")
                 continue
-            _execute_ask(question, agent, thread_id=thread_id)
+            _execute_ask(question, agent, thread_id=session_id)
 
-        elif lowered == "/show_semantic_index":
+        elif lowered in ("/show_semantic_index", "/show_index"):
             logger.info("Showing semantic index")
             show_semantic_index(index)
 

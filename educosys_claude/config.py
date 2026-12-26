@@ -52,6 +52,12 @@ class _Neo4jConfig(BaseModel):
     username: str = "neo4j"
 
 
+class _MemoryConfig(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    db_path: str = Field(default=".memory/memory.db", min_length=1)
+
+
 class AppConfig(BaseModel):
     """Validated runtime configuration loaded from config.yaml."""
 
@@ -64,6 +70,7 @@ class AppConfig(BaseModel):
     qdrant: _QdrantConfig = Field(default_factory=_QdrantConfig)
     elasticsearch: _ElasticConfig = Field(default_factory=_ElasticConfig)
     neo4j: _Neo4jConfig = Field(default_factory=_Neo4jConfig)
+    memory: _MemoryConfig = Field(default_factory=_MemoryConfig)
 
 
 def load_config(config_path: Path | None = None) -> dict[str, Any]:

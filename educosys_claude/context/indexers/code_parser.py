@@ -74,6 +74,7 @@ DEFAULT_SKIP_DIRS: frozenset[str] = frozenset({
     ".git",
     ".chromadb",
     ".qdrant",
+    ".memory",
     ".pytest_cache",
     ".mypy_cache",
     ".ruff_cache",

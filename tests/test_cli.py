@@ -11,7 +11,7 @@ def test_cli_bad_directory_returns_nonzero(tmp_path: Path):
 
 def test_cli_empty_ask_returns_nonzero(tmp_path: Path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(main, "initialize", lambda: (object(), object(), SimpleNamespace(count=lambda: 0)))
+    monkeypatch.setattr(main, "initialize", lambda: (object(), object(), SimpleNamespace(count=lambda: 0), "sess-1"))
     monkeypatch.setattr(main, "build_agent", lambda llm=None: object())
 
     assert main.run(["--ask", "   "]) == 1
@@ -20,7 +20,7 @@ def test_cli_empty_ask_returns_nonzero(tmp_path: Path, monkeypatch):
 def test_cli_repl_help_status_and_eof_exit(tmp_path: Path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     fake_col = SimpleNamespace(count=lambda: 3)
-    monkeypatch.setattr(main, "initialize", lambda: (object(), object(), fake_col))
+    monkeypatch.setattr(main, "initialize", lambda: (object(), object(), fake_col, "sess-1"))
     monkeypatch.setattr(main, "build_agent", lambda llm=None: object())
 
     commands = iter(["/help", "/status"])

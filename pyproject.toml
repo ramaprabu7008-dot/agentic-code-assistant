@@ -23,7 +23,8 @@ dependencies = [
     "tree-sitter (>=0.27.0,<0.28.0)",
     "tree-sitter-language-pack (==0.13.0)",
     "langchain-qdrant (>=1.1.0,<2.0.0)",
-    "fastembed (>=0.10.0,<0.11.0)"
+    "fastembed (>=0.10.0,<0.11.0)",
+    "langgraph-checkpoint-sqlite (>=3.2.0,<4.0.0)"
 ]
 
 

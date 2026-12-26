@@ -3,7 +3,6 @@ from __future__ import annotations
 from typing import Any
 
 from langchain.agents import create_agent
-from langgraph.checkpoint.memory import InMemorySaver
 
 from educosys_claude.agent.tools import (
     list_files,
@@ -13,6 +12,7 @@ from educosys_claude.agent.tools import (
     search_exact,
 )
 from educosys_claude.llm.factory import get_llm
+from educosys_claude.memory.short_term import get_checkpointer
 from educosys_claude.observability.logger import get_logger
 
 logger = get_logger(__name__)
@@ -33,9 +33,9 @@ def build_agent(
     use_memory: bool = True,
     checkpointer: Any = None,
 ):
-    """Create and return a LangChain tool-calling agent for codebase QA."""
+    """Create and return a LangChain tool-calling agent with persistent short-term memory."""
     active_llm = llm if llm is not None else get_llm()
-    active_checkpointer = checkpointer if checkpointer is not None else (InMemorySaver() if use_memory else None)
+    active_checkpointer = checkpointer if checkpointer is not None else (get_checkpointer() if use_memory else None)
     tools = [search_codebase, search_exact, query_code_graph, list_files, read_file]
     logger.info("Creating agent (memory=%s)", active_checkpointer is not None)
     return create_agent(

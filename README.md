@@ -16,7 +16,7 @@ flowchart LR
     Parser --> ES["Lexical Search (Elasticsearch)"]
     Parser --> Neo4j["Code Dependency Graph (Neo4j)"]
 
-    User["Developer Question (/ask)"] --> Agent["LangChain Agent + InMemorySaver"]
+    User["Developer Question (/ask)"] --> Agent["LangChain Agent + SqliteSaver STM"]
     Agent --> Qdrant
     Agent --> ES
     Agent --> Neo4j
@@ -33,7 +33,7 @@ flowchart LR
   - `search_exact`: Fast keyword/symbol search (`Elasticsearch`).
   - `query_code_graph`: Imports, symbol definitions, and function call relationships (`Neo4j`).
   - `list_files` / `read_file`: Safe workspace-scoped inspection with line numbers.
-- **Interactive CLI & Global Usage:** Install with `pipx` and run inside *any* project folder with live token streaming and multi-turn conversation memory (`/clear` to reset).
+- **Interactive CLI & Persistent Memory:** Install with `pipx` and run inside *any* project folder with live token streaming and persistent SQLite short-term memory across restarts (`/new_session`, `/switch`, `/session`).
 - **Observability:** Structured logging (`--verbose` / `EDUCOSYS_LOG_LEVEL`) and optional **LangSmith** tracing.
 
 ## Project Structure
@@ -41,9 +41,12 @@ flowchart LR
 ```text
 educosys_claude/
 ├── agent/
-│   ├── factory.py              # Tool-calling agent builder + InMemorySaver checkpointer
+│   ├── factory.py              # Tool-calling agent builder + SQLite checkpointer
 │   ├── orchestrator.py         # Query execution & live token streaming
 │   └── tools.py                # search_codebase, search_exact, query_code_graph, list_files, read_file
+├── memory/
+│   ├── session.py              # Persistent session ID tracking (get/new/switch)
+│   └── short_term.py           # LangGraph SqliteSaver short-term memory checkpointer
 ├── context/
 │   ├── indexers/
 │   │   ├── code_parser.py      # Tree-sitter AST + line-window chunker
@@ -121,9 +124,11 @@ educosys_claude /path/to/another/project
 | --- | --- |
 | `/ask <question>` | Stream an AI answer grounded in indexed code & tools |
 | `/index [path]` | Re-index semantic (Qdrant/Chroma), lexical (ES), and graph (Neo4j) stores |
-| `/show_semantic_index` | Inspect stored chunks, metadata, and embedding vector previews |
-| `/status` | Show workspace, session ID, models, and indexed chunk count |
-| `/clear` | Reset conversation memory for a fresh session |
+| `/show_index` | Inspect stored chunks, metadata, and previews (`/show_semantic_index` alias) |
+| `/status` | Show active workspace, session ID, models, and indexed chunk count |
+| `/new_session` | Start a fresh persistent conversation session |
+| `/switch <session_id>` | Resume a previous conversation session by ID |
+| `/session` | Print the active conversation session ID |
 | `/help` | List all interactive commands |
 | `/exit` | Quit the assistant |
 

@@ -12,6 +12,7 @@ def test_load_default_config():
     assert cfg["embeddings"]["provider"]
     assert cfg["vector_store"]["provider"] == "qdrant"
     assert cfg["vector_store"]["retrieval_mode"] == "hybrid"
+    assert cfg["memory"]["db_path"] == ".memory/memory.db"
     assert cfg["chromadb"]["collection_name"]
     assert cfg["qdrant"]["collection_name"] == "codebase"
 
