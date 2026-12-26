@@ -56,6 +56,8 @@ class _MemoryConfig(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     db_path: str = Field(default=".memory/memory.db", min_length=1)
+    summarize_at_tokens: int = Field(default=4000, gt=0)
+    keep_last_messages: int = Field(default=20, gt=0)
 
 
 class AppConfig(BaseModel):

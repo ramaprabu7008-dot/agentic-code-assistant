@@ -46,7 +46,7 @@ educosys_claude/
 │   └── tools.py                # search_codebase, search_exact, query_code_graph, list_files, read_file
 ├── memory/
 │   ├── session.py              # Persistent session ID tracking (get/new/switch)
-│   └── short_term.py           # LangGraph SqliteSaver short-term memory checkpointer
+│   └── short_term.py           # LangGraph SqliteSaver + SummarizationMiddleware STM
 ├── context/
 │   ├── indexers/
 │   │   ├── code_parser.py      # Tree-sitter AST + line-window chunker
@@ -129,6 +129,7 @@ educosys_claude /path/to/another/project
 | `/new_session` | Start a fresh persistent conversation session |
 | `/switch <session_id>` | Resume a previous conversation session by ID |
 | `/session` | Print the active conversation session ID |
+| `/history` | View saved conversation messages for the current session |
 | `/help` | List all interactive commands |
 | `/exit` | Quit the assistant |
 

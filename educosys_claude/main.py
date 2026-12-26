@@ -9,6 +9,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from rich.console import Console
+from rich.markup import escape
 from rich.prompt import Prompt
 
 # Load .env before importing package modules so env-dependent SDKs pick up settings.
@@ -25,6 +26,7 @@ from educosys_claude.context.indexers.graph_neo4j import index_codebase as index
 from educosys_claude.context.indexers.lexical_es import index_codebase as index_lexical
 from educosys_claude.llm.factory import get_embedder, get_llm
 from educosys_claude.memory.session import get_current_session, new_session, switch_session
+from educosys_claude.memory.short_term import get_session_history
 from educosys_claude.observability.logger import configure_logging, get_logger
 
 console = Console()
@@ -134,6 +136,7 @@ def _print_help() -> None:
     console.print("  [bold]/new_session[/bold]           - start a fresh conversation session")
     console.print("  [bold]/switch <session_id>[/bold]   - resume a past conversation session")
     console.print("  [bold]/session[/bold]               - show current session ID")
+    console.print("  [bold]/history[/bold]               - show messages saved in current session")
     console.print("  [bold]/status[/bold]                - show current workspace, models, and index count")
     console.print("  [bold]/help[/bold]                  - show this command list")
     console.print("  [bold]/exit[/bold]                  - quit the assistant")
@@ -327,6 +330,18 @@ def run(argv: list[str] | None = None) -> int:
 
         elif lowered == "/session":
             console.print(f"[dim]Current session: {session_id}[/dim]")
+
+        elif lowered == "/history":
+            history = get_session_history(session_id)
+            if not history:
+                console.print("[yellow]No messages saved in this session yet.[/yellow]")
+            else:
+                console.print(f"\n[bold]Session History ({len(history)} messages)[/bold]")
+                for item in history:
+                    role_color = "green" if item["role"] == "user" else "cyan"
+                    preview = escape(str(item["content"])[:250])
+                    console.print(f"  [{role_color}]{item['role']}[/{role_color}]: {preview}")
+                console.print()
 
         elif lowered == "/ask" or lowered.startswith("/ask "):
             question = user_input[4:].strip()
