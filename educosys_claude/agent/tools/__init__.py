@@ -5,6 +5,7 @@ from typing import Any
 
 from langchain.tools import tool
 
+from educosys_claude.agent.tools.terminal_tools import run_command, run_in_directory
 from educosys_claude.context.indexers.code_parser import get_source_files
 from educosys_claude.context.retrievers.factory import get_retriever
 from educosys_claude.context.retrievers.graph_neo4j import retrieve_relations
@@ -15,6 +16,16 @@ logger = get_logger(__name__)
 
 _MAX_LIST_FILES = 150
 _MAX_READ_LINES = 200
+
+__all__ = [
+    "list_files",
+    "query_code_graph",
+    "read_file",
+    "run_command",
+    "run_in_directory",
+    "search_codebase",
+    "search_exact",
+]
 
 
 def _resolve_workspace_path(raw_path: str) -> Path | None:

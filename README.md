@@ -33,6 +33,7 @@ flowchart LR
   - `search_exact`: Fast keyword/symbol search (`Elasticsearch`).
   - `query_code_graph`: Imports, symbol definitions, and function call relationships (`Neo4j`).
   - `list_files` / `read_file`: Safe workspace-scoped inspection with line numbers.
+  - `run_command` / `run_in_directory`: Timeout-protected shell execution with destructive command blocking.
 - **Interactive CLI & Persistent Memory:** Install with `pipx` and run inside *any* project folder with live token streaming and persistent SQLite short-term memory across restarts (`/new_session`, `/switch`, `/session`).
 - **Observability:** Structured logging (`--verbose` / `EDUCOSYS_LOG_LEVEL`) and optional **LangSmith** tracing.
 
@@ -43,7 +44,9 @@ educosys_claude/
 ├── agent/
 │   ├── factory.py              # Tool-calling agent builder + SQLite checkpointer
 │   ├── orchestrator.py         # Query execution & live token streaming
-│   └── tools.py                # search_codebase, search_exact, query_code_graph, list_files, read_file
+│   └── tools/
+│       ├── __init__.py         # search_codebase, search_exact, query_code_graph, list_files, read_file
+│       └── terminal_tools.py   # run_command & run_in_directory shell tools with safety guardrails
 ├── memory/
 │   ├── session.py              # Persistent session ID tracking (get/new/switch)
 │   └── short_term.py           # LangGraph SqliteSaver + SummarizationMiddleware STM

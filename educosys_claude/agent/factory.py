@@ -8,6 +8,8 @@ from educosys_claude.agent.tools import (
     list_files,
     query_code_graph,
     read_file,
+    run_command,
+    run_in_directory,
     search_codebase,
     search_exact,
 )
@@ -23,6 +25,7 @@ Use the available tools before answering questions:
 - search_exact: exact symbol, keyword, or config key lookup
 - query_code_graph: imports, callers, and call relationships
 - list_files / read_file: inspect project layout and exact source lines
+- run_command / run_in_directory: run safe terminal commands or tests when verification helps
 Reference specific file names, function names, and line numbers in your answers.
 If you cannot find the answer in the codebase, say so explicitly."""
 
@@ -45,7 +48,15 @@ def build_agent(
     else:
         active_middleware = ()
 
-    tools = [search_codebase, search_exact, query_code_graph, list_files, read_file]
+    tools = [
+        search_codebase,
+        search_exact,
+        query_code_graph,
+        list_files,
+        read_file,
+        run_command,
+        run_in_directory,
+    ]
     logger.info(
         "Creating agent (memory=%s, summarization=%s)",
         active_checkpointer is not None,
