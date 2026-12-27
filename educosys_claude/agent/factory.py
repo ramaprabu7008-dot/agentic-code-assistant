@@ -5,6 +5,10 @@ from typing import Any
 from langchain.agents import create_agent
 
 from educosys_claude.agent.tools import (
+    append_file,
+    delete_file,
+    file_exists,
+    list_directory,
     list_files,
     query_code_graph,
     read_file,
@@ -12,6 +16,7 @@ from educosys_claude.agent.tools import (
     run_in_directory,
     search_codebase,
     search_exact,
+    write_file,
 )
 from educosys_claude.llm.factory import get_llm
 from educosys_claude.memory.short_term import get_checkpointer, get_summarization_middleware
@@ -24,7 +29,8 @@ Use the available tools before answering questions:
 - search_codebase: semantic search by meaning or concept
 - search_exact: exact symbol, keyword, or config key lookup
 - query_code_graph: imports, callers, and call relationships
-- list_files / read_file: inspect project layout and exact source lines
+- list_files / read_file / list_directory / file_exists: inspect project layout and file contents
+- write_file / append_file / delete_file: create, update, or remove files when requested
 - run_command / run_in_directory: run safe terminal commands or tests when verification helps
 Reference specific file names, function names, and line numbers in your answers.
 If you cannot find the answer in the codebase, say so explicitly."""
@@ -54,6 +60,11 @@ def build_agent(
         query_code_graph,
         list_files,
         read_file,
+        list_directory,
+        file_exists,
+        write_file,
+        append_file,
+        delete_file,
         run_command,
         run_in_directory,
     ]

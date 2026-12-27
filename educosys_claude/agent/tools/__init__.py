@@ -5,6 +5,13 @@ from typing import Any
 
 from langchain.tools import tool
 
+from educosys_claude.agent.tools.filesystem_tools import (
+    append_file,
+    delete_file,
+    file_exists,
+    list_directory,
+    write_file,
+)
 from educosys_claude.agent.tools.terminal_tools import run_command, run_in_directory
 from educosys_claude.context.indexers.code_parser import get_source_files
 from educosys_claude.context.retrievers.factory import get_retriever
@@ -18,6 +25,10 @@ _MAX_LIST_FILES = 150
 _MAX_READ_LINES = 200
 
 __all__ = [
+    "append_file",
+    "delete_file",
+    "file_exists",
+    "list_directory",
     "list_files",
     "query_code_graph",
     "read_file",
@@ -25,6 +36,7 @@ __all__ = [
     "run_in_directory",
     "search_codebase",
     "search_exact",
+    "write_file",
 ]
 
 
