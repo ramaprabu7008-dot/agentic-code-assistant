@@ -1,6 +1,8 @@
 from types import SimpleNamespace
 
-from educosys_claude.agent import orchestrator, tools
+from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+
+from educosys_claude.agent import factory, orchestrator, tools
 
 
 def test_search_codebase_formats_results_and_handles_empty(monkeypatch):
@@ -43,3 +45,27 @@ def test_orchestrator_extract_text_and_handle_query():
             return {"messages": [SimpleNamespace(content=f"Answered: {msg}")]}
 
     assert orchestrator.handle_query("explain main", agent=_FakeAgent()) == "Answered: explain main"
+
+
+def test_build_agent_registers_all_tools():
+    class _DummyModel(GenericFakeChatModel):
+        def bind_tools(self, tools_seq, **kwargs):
+            return self
+
+    agent = factory.build_agent(_DummyModel(messages=iter([])), use_memory=False, summarize=False)
+    tools_node = agent.nodes["tools"]
+    registered = set(tools_node.bound._tools_by_name.keys())
+    assert {
+        "search_codebase",
+        "run_command",
+        "run_in_directory",
+        "read_file",
+        "write_file",
+        "append_file",
+        "delete_file",
+        "list_directory",
+        "file_exists",
+        "search_exact",
+        "query_code_graph",
+        "list_files",
+    } <= registered
