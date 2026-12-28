@@ -68,7 +68,7 @@ educosys_claude/
 │       ├── lexical_es.py       # Ranked multi-match lookup in Elasticsearch
 │       └── graph_neo4j.py      # Cypher relation queries in Neo4j
 ├── llm/
-│   └── factory.py              # LLM & embedding provider factory (Ollama / OpenAI / Anthropic / HF)
+│   └── factory.py              # LLM & embedding provider factory + auto-start local Ollama server
 ├── observability/
 │   └── logger.py               # Configurable logging
 ├── check_services.py           # Rich stack health check (Ollama, ChromaDB, Qdrant, ES, Neo4j, LangSmith)
