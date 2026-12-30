@@ -37,7 +37,7 @@ jobs:
         run: poetry install --no-interaction
 
       - name: Run Ruff linter
-        run: poetry run ruff check educosys_claude tests
+        run: poetry run ruff check code_assistant tests
 
       - name: Run pytest test suite
         run: poetry run pytest -v

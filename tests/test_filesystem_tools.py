@@ -1,8 +1,8 @@
 import os
 from pathlib import Path
 
-from educosys_claude.agent import tools
-from educosys_claude.agent.tools import filesystem_tools
+from code_assistant.agent import tools
+from code_assistant.agent.tools import filesystem_tools
 
 
 def test_filesystem_tool_exports():

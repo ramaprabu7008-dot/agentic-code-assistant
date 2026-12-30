@@ -4,8 +4,8 @@ import pytest
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
 
-from educosys_claude.agent import factory, orchestrator
-from educosys_claude.memory import session, short_term
+from code_assistant.agent import factory, orchestrator
+from code_assistant.memory import session, short_term
 
 
 class _ToolBindingFakeModel(GenericFakeChatModel):

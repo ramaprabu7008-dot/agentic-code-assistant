@@ -1,7 +1,7 @@
 from pathlib import Path
 from types import SimpleNamespace
 
-from educosys_claude import main
+from code_assistant import main
 
 
 def test_cli_bad_directory_returns_nonzero(tmp_path: Path):

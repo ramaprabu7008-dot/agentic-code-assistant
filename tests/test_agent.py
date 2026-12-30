@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 
-from educosys_claude.agent import factory, orchestrator, tools
+from code_assistant.agent import factory, orchestrator, tools
 
 
 def test_search_codebase_formats_results_and_handles_empty(monkeypatch):

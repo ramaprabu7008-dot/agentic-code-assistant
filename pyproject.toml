@@ -1,5 +1,5 @@
 [project]
-name = "claud-project-1"
+name = "code-assistant"
 version = "0.1.0"
 description = "Local Agentic RAG codebase assistant using Tree-sitter AST parsing, LangChain agents, Ollama, Qdrant, Elasticsearch, and Neo4j"
 readme = "README.md"
@@ -24,7 +24,8 @@ dependencies = [
     "tree-sitter-language-pack (==0.13.0)",
     "langchain-qdrant (>=1.1.0,<2.0.0)",
     "fastembed (>=0.10.0,<0.11.0)",
-    "langgraph-checkpoint-sqlite (>=3.2.0,<4.0.0)"
+    "langgraph-checkpoint-sqlite (>=3.2.0,<4.0.0)",
+    "langchain-mcp-adapters (>=0.3.2,<0.4.0)"
 ]
 
 
@@ -33,11 +34,11 @@ requires = ["poetry-core>=2.0.0,<3.0.0"]
 build-backend = "poetry.core.masonry.api"
 
 [project.scripts]
-educosys_claude = "educosys_claude.main:run"
-check_services = "educosys_claude.check_services:main"
+code_assistant = "code_assistant.main:run"
+check_services = "code_assistant.check_services:main"
 
 [tool.poetry]
-packages = [{include = "educosys_claude"}]
+packages = [{include = "code_assistant"}]
 [dependency-groups]
 dev = [
     "pytest (>=9.2.0,<10.0.0)",
@@ -55,4 +56,4 @@ target-version = "py313"
 select = ["E", "F", "I", "UP", "B", "SIM"]
 
 [tool.ruff.lint.per-file-ignores]
-"educosys_claude/main.py" = ["E402"]
+"code_assistant/main.py" = ["E402"]

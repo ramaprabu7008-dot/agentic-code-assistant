@@ -1,8 +1,8 @@
 from pathlib import Path
 from typing import Any
 
-from educosys_claude.context.indexers import lexical_es as es_indexer
-from educosys_claude.context.retrievers import lexical_es as es_retriever
+from code_assistant.context.indexers import lexical_es as es_indexer
+from code_assistant.context.retrievers import lexical_es as es_retriever
 
 
 class _FakeIndicesClient:

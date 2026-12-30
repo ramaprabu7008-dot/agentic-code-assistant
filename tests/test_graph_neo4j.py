@@ -1,8 +1,8 @@
 from pathlib import Path
 from typing import Any
 
-from educosys_claude.context.indexers import graph_neo4j as graph_indexer
-from educosys_claude.context.retrievers import graph_neo4j as graph_retriever
+from code_assistant.context.indexers import graph_neo4j as graph_indexer
+from code_assistant.context.retrievers import graph_neo4j as graph_retriever
 
 
 class _FakeRecord(dict):

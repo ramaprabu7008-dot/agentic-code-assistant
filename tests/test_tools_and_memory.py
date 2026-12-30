@@ -4,8 +4,8 @@ from types import SimpleNamespace
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 
-from educosys_claude import main
-from educosys_claude.agent import factory, orchestrator, tools
+from code_assistant import main
+from code_assistant.agent import factory, orchestrator, tools
 
 
 def test_list_and_read_files_workspace_scoped(tmp_path: Path, monkeypatch):

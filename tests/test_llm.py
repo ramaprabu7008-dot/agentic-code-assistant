@@ -1,7 +1,7 @@
 import subprocess
 import urllib.error
 
-from educosys_claude.llm import factory
+from code_assistant.llm import factory
 
 
 def test_ensure_ollama_running_skips_remote_and_already_running(monkeypatch):

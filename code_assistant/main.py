@@ -1,0 +1,388 @@
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as pkg_version
+from pathlib import Path
+
+from dotenv import load_dotenv
+from rich.console import Console
+from rich.markup import escape
+from rich.prompt import Prompt
+
+# Load .env before importing package modules so env-dependent SDKs pick up settings.
+load_dotenv(override=False)
+_PACKAGE_ENV = Path(__file__).resolve().parent.parent / ".env"
+if _PACKAGE_ENV.is_file():
+    load_dotenv(dotenv_path=_PACKAGE_ENV, override=False)
+
+from code_assistant.agent.factory import build_agent
+from code_assistant.agent.orchestrator import stream_query
+from code_assistant.config import config
+from code_assistant.context.indexers.factory import get_index_inspector, get_indexer
+from code_assistant.context.indexers.graph_neo4j import index_codebase as index_graph
+from code_assistant.context.indexers.lexical_es import index_codebase as index_lexical
+from code_assistant.llm.factory import get_embedder, get_llm
+from code_assistant.memory.session import get_current_session, new_session, switch_session
+from code_assistant.memory.short_term import get_session_history
+from code_assistant.observability.logger import configure_logging, get_logger
+
+console = Console()
+logger = get_logger(__name__)
+
+
+def _get_version() -> str:
+    """Return installed package version."""
+    try:
+        return pkg_version("code-assistant")
+    except PackageNotFoundError:
+        return "0.1.0"
+
+
+def _format_runtime_error(exc: Exception) -> str:
+    """Turn low-level connection errors into actionable hints for the user."""
+    msg = str(exc)
+    lowered = msg.lower()
+    if "6333" in lowered or "qdrant" in lowered:
+        return f"{msg} — check that Docker Qdrant is running (docker compose up -d qdrant)."
+    if "connect" in type(exc).__name__.lower() or "refused" in lowered or "11434" in lowered:
+        return (
+            f"{msg} — check that your configured model provider "
+            f"({config['llm']['provider']} / {config['embeddings']['provider']}) is running."
+        )
+    return msg
+
+
+def _get_index_count(index) -> int | None:
+    """Return total stored chunks across ChromaDB, QdrantVectorStore, or test doubles."""
+    if hasattr(index, "count") and callable(index.count):
+        return int(index.count())
+    client = getattr(index, "client", None)
+    if client is not None and hasattr(client, "get_collection"):
+        collection_name = getattr(index, "collection_name", None) or config["qdrant"]["collection_name"]
+        try:
+            info = client.get_collection(collection_name)
+            return int(info.points_count or 0)
+        except Exception:
+            return None
+    return None
+
+
+def _sync_secondary_indexes(repo_path: str, *, force: bool = False) -> None:
+    """Best-effort sync of Elasticsearch lexical index and Neo4j code graph."""
+    try:
+        es_count = index_lexical(repo_path, force=force)
+        logger.info("Elasticsearch index synced (%d chunks)", es_count)
+    except Exception as exc:
+        logger.warning("Skipping Elasticsearch sync (service offline or unavailable): %s", exc)
+
+    try:
+        graph_counts = index_graph(repo_path, force=force)
+        logger.info("Neo4j code graph synced (%s)", graph_counts)
+    except Exception as exc:
+        logger.warning("Skipping Neo4j sync (service offline or unavailable): %s", exc)
+
+
+def get_or_create_index():
+    """Load existing vector store index or index the current working directory."""
+    repo_path = str(Path.cwd())
+    logger.info("Checking index for: %s", repo_path)
+    console.print(f"[dim]Checking index for {repo_path}...[/dim]")
+    index = get_indexer()(repo_path)
+    _sync_secondary_indexes(repo_path, force=False)
+    return index
+
+
+def show_semantic_index(index) -> None:
+    """Display stored chunks, metadata, and embedding vector previews."""
+    total = _get_index_count(index)
+    if total == 0:
+        console.print("[yellow]Semantic index is empty. Run '/index <path>' first.[/yellow]")
+        return
+    get_index_inspector()(index)
+
+
+def initialize():
+    """Bootstrap LLM, embedder, index, and session before the REPL starts."""
+    llm = get_llm()
+    embedder = get_embedder()
+    console.print(f"[dim]LLM: {config['llm']['provider']} / {config['llm']['model']}[/dim]")
+    console.print(
+        f"[dim]Embedder: {config['embeddings']['provider']} / {config['embeddings']['model']}[/dim]"
+    )
+    mode_info = (
+        f" ({config['vector_store'].get('retrieval_mode', 'hybrid')})"
+        if config["vector_store"]["provider"] == "qdrant"
+        else ""
+    )
+    console.print(f"[dim]Vector Store: {config['vector_store']['provider']}{mode_info}[/dim]")
+
+    index = get_or_create_index()
+    session_id = get_current_session()
+    console.print(f"[dim]Session: {session_id}[/dim]")
+    count = _get_index_count(index)
+    suffix = f" - {count} chunks indexed" if count is not None else ""
+    console.print(f"[green]✓ Ready{suffix}[/green]\n")
+    return llm, embedder, index, session_id
+
+
+def _print_help() -> None:
+    console.print("[yellow]Available commands:[/yellow]")
+    console.print("  [bold]/ask <question>[/bold]        - ask a question about the codebase")
+    console.print("  [bold]/index [path][/bold]          - index or re-index vector, lexical & graph stores")
+    console.print("  [bold]/show_index[/bold]            - show all chunks in the semantic/hybrid index")
+    console.print("  [bold]/new_session[/bold]           - start a fresh conversation session")
+    console.print("  [bold]/switch <session_id>[/bold]   - resume a past conversation session")
+    console.print("  [bold]/session[/bold]               - show current session ID")
+    console.print("  [bold]/history[/bold]               - show messages saved in current session")
+    console.print("  [bold]/status[/bold]                - show current workspace, models, and index count")
+    console.print("  [bold]/help[/bold]                  - show this command list")
+    console.print("  [bold]/exit[/bold]                  - quit the assistant")
+
+
+def _print_status(index, thread_id: str = "default") -> None:
+    provider = str(config.get("vector_store", {}).get("provider", "chromadb")).strip().lower()
+    count = _get_index_count(index)
+    count_label = f"{count} chunks" if count is not None else "unknown count"
+    console.print(f"  [bold]Workspace:[/bold] {Path.cwd()}")
+    console.print(f"  [bold]Session:[/bold]   {thread_id}")
+    console.print(f"  [bold]LLM:[/bold]       {config['llm']['provider']} / {config['llm']['model']}")
+    console.print(
+        f"  [bold]Embedder:[/bold]  {config['embeddings']['provider']} / {config['embeddings']['model']}"
+    )
+    if provider == "qdrant":
+        mode = str(config.get("vector_store", {}).get("retrieval_mode", "hybrid")).strip().lower()
+        console.print(
+            f"  [bold]Qdrant:[/bold]    {config['qdrant']['collection_name']} ({mode}, {count_label})"
+        )
+    else:
+        console.print(
+            f"  [bold]ChromaDB:[/bold]  {config['chromadb']['collection_name']} ({count_label})"
+        )
+
+
+def _apply_target_directory(target_arg: str | None) -> bool:
+    """Switch cwd to target_arg if provided so .chromadb and tools target that project."""
+    if not target_arg or not target_arg.strip():
+        return True
+
+    target_path = Path(target_arg).expanduser().resolve()
+    if not target_path.is_dir():
+        console.print(f"[red]Directory not found: {target_path}[/red]")
+        return False
+
+    os.chdir(target_path)
+    target_env = target_path / ".env"
+    if target_env.is_file():
+        load_dotenv(dotenv_path=target_env, override=True)
+        if _PACKAGE_ENV.is_file():
+            load_dotenv(dotenv_path=_PACKAGE_ENV, override=False)
+    return True
+
+
+def _build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="code_assistant",
+        description="RAG-powered codebase assistant",
+    )
+    parser.add_argument(
+        "path",
+        nargs="?",
+        default=None,
+        help="Target project directory (defaults to current working directory)",
+    )
+    parser.add_argument(
+        "-q",
+        "--ask",
+        dest="question",
+        default=None,
+        help="Run a single question non-interactively and exit",
+    )
+    parser.add_argument(
+        "--index",
+        dest="index_target",
+        nargs="?",
+        const=".",
+        default=None,
+        help="Index the target codebase path and exit",
+    )
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="Enable DEBUG logging output",
+    )
+    parser.add_argument(
+        "-V",
+        "--version",
+        action="version",
+        version=f"code_assistant {_get_version()}",
+    )
+    return parser
+
+
+def _execute_ask(question: str, agent, thread_id: str = "default") -> None:
+    logger.info("Ask command received: %s", question)
+    console.print(f"[dim]Searching for: {question}...[/dim]\n")
+    try:
+        has_output = False
+        for token in stream_query(question, thread_id=thread_id, agent=agent):
+            console.print(token, end="", markup=False, highlight=False)
+            sys.stdout.flush()
+            has_output = True
+        if has_output:
+            console.print("\n")
+        else:
+            console.print("[yellow]No response generated.[/yellow]\n")
+    except Exception as exc:
+        logger.error("Query failed: %s", exc)
+        console.print(f"\n[red]Query error: {_format_runtime_error(exc)}[/red]")
+
+
+def run(argv: list[str] | None = None) -> int:
+    """CLI entry point for Code Assistant."""
+    args = _build_arg_parser().parse_args(argv)
+    configure_logging(verbose=args.verbose)
+
+    raw_target = args.path
+    if args.index_target is not None and args.index_target != ".":
+        raw_target = args.index_target
+
+    if not _apply_target_directory(raw_target):
+        return 1
+
+    logger.info("Starting Code Assistant in %s", Path.cwd())
+    console.print("\n[bold blue]Code Assistant[/bold blue] - RAG-powered code assistant")
+    console.print(f"[dim]Workspace: {Path.cwd()}[/dim]")
+
+    if args.index_target is not None:
+        try:
+            index = get_indexer()(str(Path.cwd()), force=True)
+            _sync_secondary_indexes(str(Path.cwd()), force=True)
+            count = _get_index_count(index)
+            suffix = f" - {count} chunks indexed" if count is not None else ""
+            console.print(f"[green]✓ Ready{suffix}[/green]")
+            return 0
+        except Exception as exc:
+            logger.error("Indexing failed: %s", exc)
+            console.print(f"[red]Indexing error: {_format_runtime_error(exc)}[/red]")
+            return 1
+
+    try:
+        init_result = initialize()
+        if len(init_result) == 4:
+            llm, _embedder, index, session_id = init_result
+        else:
+            llm, _embedder, index = init_result
+            session_id = get_current_session()
+        agent = build_agent(llm)
+    except Exception as exc:
+        logger.error("Initialization failed: %s", exc)
+        console.print(f"[red]Startup error: {_format_runtime_error(exc)}[/red]")
+        return 1
+
+    if args.question is not None:
+        cleaned_question = args.question.strip()
+        if not cleaned_question:
+            console.print("[yellow]Please provide a non-empty question with --ask.[/yellow]")
+            return 1
+        _execute_ask(cleaned_question, agent, thread_id=session_id)
+        return 0
+
+    console.print("Type [bold]'/help'[/bold] for commands or [bold]'/exit'[/bold] to quit\n")
+
+    while True:
+        try:
+            user_input = Prompt.ask("[bold green]>[/bold green]").strip()
+        except (KeyboardInterrupt, EOFError):
+            logger.info("Shutting down on interrupt")
+            console.print("\n[dim]Goodbye![/dim]")
+            break
+
+        if not user_input:
+            continue
+
+        lowered = user_input.lower()
+        if lowered in ("/exit", "/quit"):
+            logger.info("Shutting down")
+            console.print("[dim]Goodbye![/dim]")
+            break
+
+        if lowered in ("/help", "help", "/?"):
+            _print_help()
+
+        elif lowered == "/status":
+            _print_status(index, thread_id=session_id)
+
+        elif lowered in ("/new_session", "/clear", "/new"):
+            session_id = new_session()
+            console.print(f"[green]New session started: {session_id}[/green]")
+
+        elif lowered == "/switch" or lowered.startswith("/switch "):
+            target = user_input[7:].strip()
+            if not target:
+                console.print("[yellow]Please provide a session ID after /switch.[/yellow]")
+                continue
+            session_id = switch_session(target)
+            console.print(f"[green]Switched to session: {session_id}[/green]")
+
+        elif lowered == "/session":
+            console.print(f"[dim]Current session: {session_id}[/dim]")
+
+        elif lowered == "/history":
+            history = get_session_history(session_id)
+            if not history:
+                console.print("[yellow]No messages saved in this session yet.[/yellow]")
+            else:
+                console.print(f"\n[bold]Session History ({len(history)} messages)[/bold]")
+                for item in history:
+                    role_color = "green" if item["role"] == "user" else "cyan"
+                    preview = escape(str(item["content"])[:250])
+                    console.print(f"  [{role_color}]{item['role']}[/{role_color}]: {preview}")
+                console.print()
+
+        elif lowered == "/ask" or lowered.startswith("/ask "):
+            question = user_input[4:].strip()
+            if not question:
+                console.print("[yellow]Please provide a question after /ask.[/yellow]")
+                continue
+            _execute_ask(question, agent, thread_id=session_id)
+
+        elif lowered in ("/show_semantic_index", "/show_index"):
+            logger.info("Showing semantic index")
+            show_semantic_index(index)
+
+        elif lowered == "/index" or lowered.startswith("/index "):
+            target = user_input[6:].strip() or str(Path.cwd())
+            target_path = Path(target).expanduser().resolve()
+            if not target_path.is_dir():
+                console.print(f"[red]Directory not found: {target_path}[/red]")
+                continue
+
+            if Path.cwd() not in (target_path, *target_path.parents):
+                os.chdir(target_path)
+
+            logger.info("Index command received: %s", target_path)
+            console.print(f"[dim]Indexing codebase at '{target_path}'...[/dim]")
+            try:
+                index = get_indexer()(str(target_path), force=True)
+                _sync_secondary_indexes(str(target_path), force=True)
+                count = _get_index_count(index)
+                suffix = f" - {count} chunks indexed" if count is not None else ""
+                console.print(f"[green]✓ Ready{suffix}[/green]")
+            except Exception as exc:
+                logger.error("Indexing failed: %s", exc)
+                console.print(f"[red]Indexing error: {_format_runtime_error(exc)}[/red]")
+
+        else:
+            logger.warning("Unknown command received: %s", user_input)
+            console.print("[yellow]Unknown command.[/yellow]")
+            _print_help()
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(run())

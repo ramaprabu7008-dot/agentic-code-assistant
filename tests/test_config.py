@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from educosys_claude.config import load_config
+from code_assistant.config import load_config
 
 
 def test_load_default_config():

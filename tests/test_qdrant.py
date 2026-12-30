@@ -6,12 +6,12 @@ from langchain_qdrant import RetrievalMode
 from langchain_qdrant.sparse_embeddings import SparseEmbeddings, SparseVector
 from qdrant_client import QdrantClient
 
-from educosys_claude.context.indexers import factory as indexer_factory
-from educosys_claude.context.indexers import hybrid_qdrant, semantic_chroma, semantic_qdrant
-from educosys_claude.context.retrievers import factory as retriever_factory
-from educosys_claude.context.retrievers import hybrid_qdrant as hybrid_retriever
-from educosys_claude.context.retrievers import semantic_chroma as chroma_retriever
-from educosys_claude.context.retrievers import semantic_qdrant as qdrant_retriever
+from code_assistant.context.indexers import factory as indexer_factory
+from code_assistant.context.indexers import hybrid_qdrant, semantic_chroma, semantic_qdrant
+from code_assistant.context.retrievers import factory as retriever_factory
+from code_assistant.context.retrievers import hybrid_qdrant as hybrid_retriever
+from code_assistant.context.retrievers import semantic_chroma as chroma_retriever
+from code_assistant.context.retrievers import semantic_qdrant as qdrant_retriever
 
 
 class _DeterministicEmbedder(Embeddings):

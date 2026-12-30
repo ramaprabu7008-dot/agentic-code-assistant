@@ -2,8 +2,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from educosys_claude.agent import tools
-from educosys_claude.agent.tools import terminal_tools
+from code_assistant.agent import tools
+from code_assistant.agent.tools import terminal_tools
 
 
 def test_terminal_tool_exports():

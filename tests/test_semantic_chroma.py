@@ -2,9 +2,9 @@ from pathlib import Path
 
 import chromadb
 
-from educosys_claude.context.indexers.code_parser import ParsedChunk
-from educosys_claude.context.indexers.semantic_chroma import _prepare_chunks, index_codebase, show_index
-from educosys_claude.context.retrievers.semantic_chroma import retrieve
+from code_assistant.context.indexers.code_parser import ParsedChunk
+from code_assistant.context.indexers.semantic_chroma import _prepare_chunks, index_codebase, show_index
+from code_assistant.context.retrievers.semantic_chroma import retrieve
 
 
 class _DeterministicEmbedder:

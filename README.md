@@ -1,4 +1,4 @@
-# Agentic Code Assistant (`educosys_claude`)
+# Agentic Code Assistant (`code_assistant`)
 
 [![CI](https://github.com/ramaprabu7008-dot/agentic-code-assistant/actions/workflows/ci.yml/badge.svg)](https://github.com/ramaprabu7008-dot/agentic-code-assistant/actions/workflows/ci.yml)
 ![Python 3.13+](https://img.shields.io/badge/python-3.13%2B-blue.svg)
@@ -35,12 +35,12 @@ flowchart LR
   - `list_files` / `read_file` / `filesystem_tools`: Workspace inspection plus `write_file`, `append_file`, `delete_file`, `list_directory`, and `file_exists`.
   - `run_command` / `run_in_directory`: Timeout-protected shell execution with destructive command blocking.
 - **Interactive CLI & Persistent Memory:** Install with `pipx` and run inside *any* project folder with live token streaming and persistent SQLite short-term memory across restarts (`/new_session`, `/switch`, `/session`).
-- **Observability:** Structured logging (`--verbose` / `EDUCOSYS_LOG_LEVEL`) and optional **LangSmith** tracing.
+- **Observability:** Structured logging (`--verbose` / `CODE_ASSISTANT_LOG_LEVEL`) and optional **LangSmith** tracing.
 
 ## Project Structure
 
 ```text
-educosys_claude/
+code_assistant/
 ├── agent/
 │   ├── factory.py              # Tool-calling agent builder + SQLite checkpointer
 │   ├── orchestrator.py         # Query execution & live token streaming
@@ -48,6 +48,9 @@ educosys_claude/
 │       ├── __init__.py         # search_codebase, search_exact, query_code_graph, list_files, read_file
 │       ├── filesystem_tools.py # read_file, write_file, append_file, delete_file, list_directory, file_exists
 │       └── terminal_tools.py   # run_command & run_in_directory shell tools with safety guardrails
+├── mcp/
+│   ├── config.py               # JSON loader with ${VAR} env substitution
+│   └── client.py               # Async MultiServerMCPClient tool loader
 ├── memory/
 │   ├── session.py              # Persistent session ID tracking (get/new/switch)
 │   └── short_term.py           # LangGraph SqliteSaver + SummarizationMiddleware STM
@@ -74,6 +77,7 @@ educosys_claude/
 ├── check_services.py           # Rich stack health check (Ollama, ChromaDB, Qdrant, ES, Neo4j, LangSmith)
 ├── config.py                   # Pydantic-validated YAML config loader
 ├── config.yaml                 # Model & datastore configuration
+├── mcp_servers.json            # MCP server definitions (e.g. GitHub MCP via npx stdio)
 └── main.py                     # CLI entrypoint & interactive REPL
 ```
 
@@ -119,9 +123,9 @@ educosys_claude/
 ### Interactive REPL
 
 ```bash
-poetry run educosys_claude
+poetry run code_assistant
 # Or target any external repository:
-educosys_claude /path/to/another/project
+code_assistant /path/to/another/project
 ```
 
 | Command | Description |
@@ -140,10 +144,10 @@ educosys_claude /path/to/another/project
 ### Non-Interactive CLI Flags
 
 ```bash
-educosys_claude --index .
-educosys_claude --ask "How does get_indexer choose between Qdrant and ChromaDB?"
-educosys_claude --verbose
-educosys_claude --version
+code_assistant --index .
+code_assistant --ask "How does get_indexer choose between Qdrant and ChromaDB?"
+code_assistant --verbose
+code_assistant --version
 ```
 
 ## Development & Tests
@@ -151,6 +155,6 @@ educosys_claude --version
 Run linting and the offline unit test suite:
 
 ```bash
-poetry run ruff check educosys_claude tests
+poetry run ruff check code_assistant tests
 poetry run pytest -v
 ```

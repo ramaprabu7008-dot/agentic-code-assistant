@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from educosys_claude.context.indexers.code_parser import (
+from code_assistant.context.indexers.code_parser import (
     EXTENSION_TO_LANGUAGE,
     _parse_ast,
     get_source_files,
