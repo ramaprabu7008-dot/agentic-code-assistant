@@ -41,16 +41,50 @@ def _get_version() -> str:
         return "0.1.0"
 
 
+def _iter_exception_chain(exc: BaseException):
+    """Yield exc and its chained causes/contexts without looping on cycles."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        yield current
+        current = current.__cause__ or current.__context__
+
+
 def _format_runtime_error(exc: Exception) -> str:
     """Turn low-level connection errors into actionable hints for the user."""
     msg = str(exc)
-    lowered = msg.lower()
-    if "6333" in lowered or "qdrant" in lowered:
-        return f"{msg} — check that Docker Qdrant is running (docker compose up -d qdrant)."
-    if "connect" in type(exc).__name__.lower() or "refused" in lowered or "11434" in lowered:
+    chain = list(_iter_exception_chain(exc))
+    combined_text = " ".join(str(err).lower() for err in chain)
+    modules = " ".join(getattr(type(err), "__module__", "").lower() for err in chain)
+    type_names = " ".join(type(err).__name__.lower() for err in chain)
+
+    if "6333" in combined_text or "qdrant" in combined_text or "qdrant_client" in modules:
+        qdrant_url = (
+            os.getenv("QDRANT_URL", "").strip()
+            or config.get("qdrant", {}).get("url")
+            or "http://localhost:6333"
+        )
+        return (
+            f"{msg} — check that Docker Qdrant is running at {qdrant_url} "
+            "(open Docker Desktop & run: docker compose up -d qdrant)."
+        )
+
+    is_connection_err = (
+        "connect" in type_names
+        or "refused" in combined_text
+        or "10061" in combined_text
+        or "11434" in combined_text
+    )
+    if "11434" in combined_text or "ollama" in combined_text or (is_connection_err and "openai" in modules):
         return (
             f"{msg} — check that your configured model provider "
             f"({config['llm']['provider']} / {config['embeddings']['provider']}) is running."
+        )
+    if is_connection_err:
+        return (
+            f"{msg} — a local backend service may be offline; run 'check_services' "
+            "and verify Ollama and Docker services are running."
         )
     return msg
 
