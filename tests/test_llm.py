@@ -63,3 +63,27 @@ def test_is_ollama_reachable_handles_url_error(monkeypatch):
 
     monkeypatch.setattr(factory.urllib.request, "urlopen", _fail)
     assert factory._is_ollama_reachable("http://localhost:11434") is False
+
+
+def test_get_llm_forwards_ollama_performance_options(monkeypatch):
+    import langchain_ollama
+
+    captured: dict[str, object] = {}
+
+    class _FakeChatOllama:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setattr(langchain_ollama, "ChatOllama", _FakeChatOllama)
+    monkeypatch.setattr(factory, "ensure_ollama_running", lambda _url=None: True)
+    monkeypatch.setitem(factory.config["llm"], "provider", "ollama")
+    monkeypatch.setitem(factory.config["llm"], "model", "qwen3:4b")
+    monkeypatch.setitem(factory.config["llm"], "reasoning", False)
+    monkeypatch.setitem(factory.config["llm"], "num_ctx", 4096)
+    monkeypatch.setitem(factory.config["llm"], "keep_alive", "15m")
+
+    factory.get_llm()
+    assert captured["model"] == "qwen3:4b"
+    assert captured["reasoning"] is False
+    assert captured["num_ctx"] == 4096
+    assert captured["keep_alive"] == "15m"

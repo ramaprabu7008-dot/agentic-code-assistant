@@ -75,8 +75,13 @@ def search_codebase(query: str) -> str:
 
 @tool
 def list_files(directory: str = ".") -> str:
-    """List indexable source files inside the workspace or a subdirectory."""
+    """List source files in the LOCAL workspace only (never use for remote GitHub owner/repo)."""
     logger.info("Tool called: list_files for directory: %s", directory)
+    if "://" in directory or directory.lower().startswith("github"):
+        return (
+            f"'{directory}' looks like a remote repository. "
+            "Use the GitHub MCP tool get_file_contents(owner, repo, path='') instead of list_files."
+        )
     target = _resolve_workspace_path(directory)
     if target is None:
         return f"Access denied: path '{directory}' is outside the current workspace."

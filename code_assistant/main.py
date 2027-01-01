@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
+import inspect
 import os
 import sys
+from contextlib import nullcontext
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as pkg_version
 from pathlib import Path
+from typing import Any
 
 from dotenv import load_dotenv
 from rich.console import Console
@@ -19,15 +23,18 @@ if _PACKAGE_ENV.is_file():
     load_dotenv(dotenv_path=_PACKAGE_ENV, override=False)
 
 from code_assistant.agent.factory import build_agent
-from code_assistant.agent.orchestrator import stream_query
+from code_assistant.agent.orchestrator import astream_query, stream_query
 from code_assistant.config import config
 from code_assistant.context.indexers.factory import get_index_inspector, get_indexer
 from code_assistant.context.indexers.graph_neo4j import index_codebase as index_graph
 from code_assistant.context.indexers.lexical_es import index_codebase as index_lexical
 from code_assistant.llm.factory import get_embedder, get_llm
+from code_assistant.mcp.client import open_mcp_tools
 from code_assistant.memory.session import get_current_session, new_session, switch_session
-from code_assistant.memory.short_term import get_session_history
+from code_assistant.memory.short_term import get_session_history, open_async_checkpointer
 from code_assistant.observability.logger import configure_logging, get_logger
+
+_DEFAULT_STREAM_QUERY = stream_query
 
 console = Console()
 logger = get_logger(__name__)
@@ -68,6 +75,12 @@ def _format_runtime_error(exc: Exception) -> str:
         return (
             f"{msg} — check that Docker Qdrant is running at {qdrant_url} "
             "(open Docker Desktop & run: docker compose up -d qdrant)."
+        )
+
+    if "not found" in combined_text and ("model" in combined_text or "404" in combined_text):
+        return (
+            f"{msg} — run 'ollama pull {config['llm']['model']}' "
+            "or verify your OLLAMA_MODELS directory."
         )
 
     is_connection_err = (
@@ -243,6 +256,11 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="Index the target codebase path and exit",
     )
     parser.add_argument(
+        "--no-mcp",
+        action="store_true",
+        help="Skip external MCP servers for faster local-only tool execution",
+    )
+    parser.add_argument(
         "-v",
         "--verbose",
         action="store_true",
@@ -257,15 +275,30 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _execute_ask(question: str, agent, thread_id: str = "default") -> None:
+def _accepts_kwarg(fn: Any, name: str) -> bool:
+    """Return True when fn accepts keyword argument name (explicitly or via **kwargs)."""
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return name in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+async def _execute_ask(question: str, agent, thread_id: str = "default") -> None:
     logger.info("Ask command received: %s", question)
     console.print(f"[dim]Searching for: {question}...[/dim]\n")
     try:
         has_output = False
-        for token in stream_query(question, thread_id=thread_id, agent=agent):
-            console.print(token, end="", markup=False, highlight=False)
-            sys.stdout.flush()
-            has_output = True
+        if stream_query is not _DEFAULT_STREAM_QUERY:
+            for token in stream_query(question, thread_id=thread_id, agent=agent):
+                console.print(token, end="", markup=False, highlight=False)
+                sys.stdout.flush()
+                has_output = True
+        else:
+            async for token in astream_query(question, thread_id=thread_id, agent=agent):
+                console.print(token, end="", markup=False, highlight=False)
+                sys.stdout.flush()
+                has_output = True
         if has_output:
             console.print("\n")
         else:
@@ -273,6 +306,133 @@ def _execute_ask(question: str, agent, thread_id: str = "default") -> None:
     except Exception as exc:
         logger.error("Query failed: %s", exc)
         console.print(f"\n[red]Query error: {_format_runtime_error(exc)}[/red]")
+
+
+async def _run_session(args: argparse.Namespace, llm: Any, index: Any, session_id: str) -> int:
+    """Build the async agent with persistent SQLite STM & MCP sessions and serve --ask or REPL."""
+    needs_checkpointer = _accepts_kwarg(build_agent, "checkpointer")
+    accepts_include_mcp = _accepts_kwarg(build_agent, "include_mcp")
+    accepts_mcp_tools = _accepts_kwarg(build_agent, "mcp_tools")
+    use_mcp = not getattr(args, "no_mcp", False)
+
+    checkpointer_ctx = open_async_checkpointer() if needs_checkpointer else nullcontext(None)
+    mcp_ctx = open_mcp_tools() if (use_mcp and accepts_mcp_tools) else nullcontext(None)
+
+    async with checkpointer_ctx as checkpointer, mcp_ctx as session_mcp_tools:
+        try:
+            build_kwargs: dict[str, Any] = {}
+            if needs_checkpointer:
+                build_kwargs["checkpointer"] = checkpointer
+            if accepts_include_mcp:
+                build_kwargs["include_mcp"] = use_mcp
+            if accepts_mcp_tools and session_mcp_tools is not None:
+                build_kwargs["mcp_tools"] = session_mcp_tools
+            maybe_agent = build_agent(llm, **build_kwargs)
+            agent = await maybe_agent if inspect.isawaitable(maybe_agent) else maybe_agent
+        except Exception as exc:
+            logger.error("Initialization failed: %s", exc)
+            console.print(f"[red]Startup error: {_format_runtime_error(exc)}[/red]")
+            return 1
+
+        if args.question is not None:
+            cleaned_question = args.question.strip()
+            if not cleaned_question:
+                console.print("[yellow]Please provide a non-empty question with --ask.[/yellow]")
+                return 1
+            await _execute_ask(cleaned_question, agent, thread_id=session_id)
+            return 0
+
+        console.print("Type [bold]'/help'[/bold] for commands or [bold]'/exit'[/bold] to quit\n")
+
+        while True:
+            try:
+                user_input = Prompt.ask("[bold green]>[/bold green]").strip()
+            except (KeyboardInterrupt, EOFError):
+                logger.info("Shutting down on interrupt")
+                console.print("\n[dim]Goodbye![/dim]")
+                break
+
+            if not user_input:
+                continue
+
+            lowered = user_input.lower()
+            if lowered in ("/exit", "/quit"):
+                logger.info("Shutting down")
+                console.print("[dim]Goodbye![/dim]")
+                break
+
+            if lowered in ("/help", "help", "/?"):
+                _print_help()
+
+            elif lowered == "/status":
+                _print_status(index, thread_id=session_id)
+
+            elif lowered in ("/new_session", "/clear", "/new"):
+                session_id = new_session()
+                console.print(f"[green]New session started: {session_id}[/green]")
+
+            elif lowered == "/switch" or lowered.startswith("/switch "):
+                target = user_input[7:].strip()
+                if not target:
+                    console.print("[yellow]Please provide a session ID after /switch.[/yellow]")
+                    continue
+                session_id = switch_session(target)
+                console.print(f"[green]Switched to session: {session_id}[/green]")
+
+            elif lowered == "/session":
+                console.print(f"[dim]Current session: {session_id}[/dim]")
+
+            elif lowered == "/history":
+                history = get_session_history(session_id)
+                if not history:
+                    console.print("[yellow]No messages saved in this session yet.[/yellow]")
+                else:
+                    console.print(f"\n[bold]Session History ({len(history)} messages)[/bold]")
+                    for item in history:
+                        role_color = "green" if item["role"] == "user" else "cyan"
+                        preview = escape(str(item["content"])[:250])
+                        console.print(f"  [{role_color}]{item['role']}[/{role_color}]: {preview}")
+                    console.print()
+
+            elif lowered == "/ask" or lowered.startswith("/ask "):
+                question = user_input[4:].strip()
+                if not question:
+                    console.print("[yellow]Please provide a question after /ask.[/yellow]")
+                    continue
+                await _execute_ask(question, agent, thread_id=session_id)
+
+            elif lowered in ("/show_semantic_index", "/show_index"):
+                logger.info("Showing semantic index")
+                show_semantic_index(index)
+
+            elif lowered == "/index" or lowered.startswith("/index "):
+                target = user_input[6:].strip() or str(Path.cwd())
+                target_path = Path(target).expanduser().resolve()
+                if not target_path.is_dir():
+                    console.print(f"[red]Directory not found: {target_path}[/red]")
+                    continue
+
+                if Path.cwd() not in (target_path, *target_path.parents):
+                    os.chdir(target_path)
+
+                logger.info("Index command received: %s", target_path)
+                console.print(f"[dim]Indexing codebase at '{target_path}'...[/dim]")
+                try:
+                    index = get_indexer()(str(target_path), force=True)
+                    _sync_secondary_indexes(str(target_path), force=True)
+                    count = _get_index_count(index)
+                    suffix = f" - {count} chunks indexed" if count is not None else ""
+                    console.print(f"[green]✓ Ready{suffix}[/green]")
+                except Exception as exc:
+                    logger.error("Indexing failed: %s", exc)
+                    console.print(f"[red]Indexing error: {_format_runtime_error(exc)}[/red]")
+
+            else:
+                logger.warning("Unknown command received: %s", user_input)
+                console.print("[yellow]Unknown command.[/yellow]")
+                _print_help()
+
+    return 0
 
 
 def run(argv: list[str] | None = None) -> int:
@@ -311,111 +471,12 @@ def run(argv: list[str] | None = None) -> int:
         else:
             llm, _embedder, index = init_result
             session_id = get_current_session()
-        agent = build_agent(llm)
     except Exception as exc:
         logger.error("Initialization failed: %s", exc)
         console.print(f"[red]Startup error: {_format_runtime_error(exc)}[/red]")
         return 1
 
-    if args.question is not None:
-        cleaned_question = args.question.strip()
-        if not cleaned_question:
-            console.print("[yellow]Please provide a non-empty question with --ask.[/yellow]")
-            return 1
-        _execute_ask(cleaned_question, agent, thread_id=session_id)
-        return 0
-
-    console.print("Type [bold]'/help'[/bold] for commands or [bold]'/exit'[/bold] to quit\n")
-
-    while True:
-        try:
-            user_input = Prompt.ask("[bold green]>[/bold green]").strip()
-        except (KeyboardInterrupt, EOFError):
-            logger.info("Shutting down on interrupt")
-            console.print("\n[dim]Goodbye![/dim]")
-            break
-
-        if not user_input:
-            continue
-
-        lowered = user_input.lower()
-        if lowered in ("/exit", "/quit"):
-            logger.info("Shutting down")
-            console.print("[dim]Goodbye![/dim]")
-            break
-
-        if lowered in ("/help", "help", "/?"):
-            _print_help()
-
-        elif lowered == "/status":
-            _print_status(index, thread_id=session_id)
-
-        elif lowered in ("/new_session", "/clear", "/new"):
-            session_id = new_session()
-            console.print(f"[green]New session started: {session_id}[/green]")
-
-        elif lowered == "/switch" or lowered.startswith("/switch "):
-            target = user_input[7:].strip()
-            if not target:
-                console.print("[yellow]Please provide a session ID after /switch.[/yellow]")
-                continue
-            session_id = switch_session(target)
-            console.print(f"[green]Switched to session: {session_id}[/green]")
-
-        elif lowered == "/session":
-            console.print(f"[dim]Current session: {session_id}[/dim]")
-
-        elif lowered == "/history":
-            history = get_session_history(session_id)
-            if not history:
-                console.print("[yellow]No messages saved in this session yet.[/yellow]")
-            else:
-                console.print(f"\n[bold]Session History ({len(history)} messages)[/bold]")
-                for item in history:
-                    role_color = "green" if item["role"] == "user" else "cyan"
-                    preview = escape(str(item["content"])[:250])
-                    console.print(f"  [{role_color}]{item['role']}[/{role_color}]: {preview}")
-                console.print()
-
-        elif lowered == "/ask" or lowered.startswith("/ask "):
-            question = user_input[4:].strip()
-            if not question:
-                console.print("[yellow]Please provide a question after /ask.[/yellow]")
-                continue
-            _execute_ask(question, agent, thread_id=session_id)
-
-        elif lowered in ("/show_semantic_index", "/show_index"):
-            logger.info("Showing semantic index")
-            show_semantic_index(index)
-
-        elif lowered == "/index" or lowered.startswith("/index "):
-            target = user_input[6:].strip() or str(Path.cwd())
-            target_path = Path(target).expanduser().resolve()
-            if not target_path.is_dir():
-                console.print(f"[red]Directory not found: {target_path}[/red]")
-                continue
-
-            if Path.cwd() not in (target_path, *target_path.parents):
-                os.chdir(target_path)
-
-            logger.info("Index command received: %s", target_path)
-            console.print(f"[dim]Indexing codebase at '{target_path}'...[/dim]")
-            try:
-                index = get_indexer()(str(target_path), force=True)
-                _sync_secondary_indexes(str(target_path), force=True)
-                count = _get_index_count(index)
-                suffix = f" - {count} chunks indexed" if count is not None else ""
-                console.print(f"[green]✓ Ready{suffix}[/green]")
-            except Exception as exc:
-                logger.error("Indexing failed: %s", exc)
-                console.print(f"[red]Indexing error: {_format_runtime_error(exc)}[/red]")
-
-        else:
-            logger.warning("Unknown command received: %s", user_input)
-            console.print("[yellow]Unknown command.[/yellow]")
-            _print_help()
-
-    return 0
+    return asyncio.run(_run_session(args, llm, index, session_id))
 
 
 if __name__ == "__main__":

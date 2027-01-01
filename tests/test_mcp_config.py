@@ -28,6 +28,12 @@ def test_mcp_servers_json_valid():
     assert github["env"]["GITHUB_PERSONAL_ACCESS_TOKEN"] == "${GITHUB_TOKEN}"
     assert github["transport"] == "stdio"
 
+    playwright = data["mcp_servers"]["playwright"]
+    assert playwright["command"] == "npx"
+    assert playwright["args"] == ["-y", "@playwright/mcp@latest"]
+    assert playwright["transport"] == "stdio"
+    assert {"browser_navigate", "browser_snapshot", "browser_click"} <= set(playwright["enabled_tools"])
+
 
 def test_load_mcp_configs_resolves_env_vars(monkeypatch, tmp_path: Path):
     cfg_file = tmp_path / "mcp_servers.json"
@@ -97,3 +103,92 @@ def test_get_mcp_tools_fetches_tools_from_client(monkeypatch):
     tools = asyncio.run(mcp_client.get_mcp_tools())
     assert captured["connections"] == sample_configs
     assert tools == ["fake_github_tool_1", "fake_github_tool_2"]
+
+
+def test_get_mcp_tools_respects_enabled_tools_filter(monkeypatch):
+    from types import SimpleNamespace
+
+    sample_configs = {
+        "github": {
+            "command": "npx",
+            "args": ["-y", "@modelcontextprotocol/server-github"],
+            "env": {"GITHUB_PERSONAL_ACCESS_TOKEN": "ghp_dummy"},
+            "transport": "stdio",
+            "enabled_tools": ["get_file_contents", "search_code"],
+        }
+    }
+    captured: dict[str, object] = {}
+
+    class FakeClient:
+        def __init__(self, connections):
+            captured["connections"] = connections
+
+        async def get_tools(self, *, server_name=None):
+            assert server_name == "github"
+            return [
+                SimpleNamespace(name="get_file_contents"),
+                SimpleNamespace(name="merge_pull_request"),
+                SimpleNamespace(name="search_code"),
+            ]
+
+    monkeypatch.setattr(mcp_client, "load_mcp_configs", lambda: sample_configs)
+    monkeypatch.setattr(mcp_client, "MultiServerMCPClient", FakeClient)
+
+    tools = asyncio.run(mcp_client.get_mcp_tools())
+    assert "enabled_tools" not in captured["connections"]["github"]
+    assert [t.name for t in tools] == ["get_file_contents", "search_code"]
+
+
+def test_open_mcp_tools_keeps_sessions_and_handles_partial_failure(monkeypatch):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    sample_configs = {
+        "playwright": {
+            "command": "npx",
+            "args": ["-y", "@playwright/mcp@latest"],
+            "transport": "stdio",
+            "enabled_tools": ["browser_navigate", "browser_snapshot"],
+        },
+        "broken": {
+            "command": "npx",
+            "args": ["-y", "@example/broken"],
+            "transport": "stdio",
+        },
+    }
+    session_state = {"entered": [], "exited": []}
+
+    class FakeClient:
+        def __init__(self, connections):
+            assert "enabled_tools" not in connections["playwright"]
+
+        @asynccontextmanager
+        async def session(self, server_name):
+            if server_name == "broken":
+                raise RuntimeError("offline server")
+            session_state["entered"].append(server_name)
+            try:
+                yield f"session:{server_name}"
+            finally:
+                session_state["exited"].append(server_name)
+
+    async def fake_load_mcp_tools(session, *, server_name=None):
+        assert session == f"session:{server_name}"
+        return [
+            SimpleNamespace(name="browser_navigate"),
+            SimpleNamespace(name="browser_snapshot"),
+            SimpleNamespace(name="browser_drag"),
+        ]
+
+    monkeypatch.setattr(mcp_client, "load_mcp_configs", lambda: sample_configs)
+    monkeypatch.setattr(mcp_client, "MultiServerMCPClient", FakeClient)
+    monkeypatch.setattr(mcp_client, "load_mcp_tools", fake_load_mcp_tools)
+
+    async def _run():
+        async with mcp_client.open_mcp_tools() as tools:
+            assert session_state["entered"] == ["playwright"]
+            assert session_state["exited"] == []
+            assert [t.name for t in tools] == ["browser_navigate", "browser_snapshot"]
+        assert session_state["exited"] == ["playwright"]
+
+    asyncio.run(_run())

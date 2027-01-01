@@ -1,8 +1,15 @@
 from __future__ import annotations
 
 import os
+import shutil
+import subprocess
+import time
+import urllib.error
+import urllib.request
 import uuid
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from langchain_core.documents import Document
 from langchain_qdrant import QdrantVectorStore
@@ -18,6 +25,156 @@ logger = get_logger(__name__)
 
 _DEFAULT_BATCH_SIZE = 50
 _MAX_EMBED_CHARS = 6000
+_LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
+
+
+def _is_local_url(url: str) -> bool:
+    """Return True when url targets the local machine."""
+    parsed = urlparse(url if "://" in url else f"http://{url}")
+    return (parsed.hostname or "").lower() in _LOCAL_HOSTS
+
+
+def _is_qdrant_reachable(url: str, *, timeout: float = 1.5) -> bool:
+    """Check whether Qdrant HTTP server responds on /readyz."""
+    readyz_url = f"{url.rstrip('/')}/readyz"
+    try:
+        with urllib.request.urlopen(readyz_url, timeout=timeout) as resp:
+            return int(getattr(resp, "status", 200)) < 500
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+        return False
+
+
+def _find_docker_binary() -> str | None:
+    """Locate the docker CLI binary on PATH or standard Windows install path."""
+    found = shutil.which("docker")
+    if found:
+        return found
+    if os.name == "nt":
+        win_cli = Path("C:/Program Files/Docker/Docker/resources/bin/docker.exe")
+        if win_cli.is_file():
+            return str(win_cli)
+    return None
+
+
+def _find_docker_desktop_binary() -> str | None:
+    """Locate Docker Desktop executable on Windows."""
+    if os.name != "nt":
+        return None
+    candidates = (
+        Path("C:/Program Files/Docker/Docker/Docker Desktop.exe"),
+        Path.home() / "AppData/Local/Docker/Docker Desktop.exe",
+    )
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def _is_docker_daemon_ready(docker_bin: str, *, timeout: float = 3.0) -> bool:
+    """Return True when Docker Engine responds to `docker info`."""
+    try:
+        res = subprocess.run(
+            [docker_bin, "info"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout,
+            check=False,
+        )
+        return res.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _start_docker_desktop(desktop_bin: str) -> bool:
+    """Launch Docker Desktop detached so it outlives CLI subcommands."""
+    popen_kwargs: dict[str, Any] = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+    }
+    if os.name == "nt":
+        popen_kwargs["creationflags"] = (
+            getattr(subprocess, "DETACHED_PROCESS", 0)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        )
+    else:
+        popen_kwargs["start_new_session"] = True
+    try:
+        subprocess.Popen([desktop_bin], **popen_kwargs)
+        return True
+    except OSError as exc:
+        logger.warning("Failed to start Docker Desktop: %s", exc)
+        return False
+
+
+def ensure_qdrant_running(url: str | None = None, *, wait_seconds: float = 60.0) -> bool:
+    """Ensure local Docker Qdrant is running, auto-starting Docker Desktop and container if needed."""
+    target_url = (url or get_qdrant_connection_params()[0]).strip().rstrip("/")
+    if not target_url.startswith(("http://", "https://")):
+        target_url = f"http://{target_url}"
+
+    if not _is_local_url(target_url):
+        return True
+    if _is_qdrant_reachable(target_url):
+        return True
+
+    docker_bin = _find_docker_binary()
+    if not docker_bin:
+        logger.warning("Local Qdrant is offline at %s and 'docker' CLI was not found.", target_url)
+        return False
+
+    deadline = time.monotonic() + max(1.0, wait_seconds)
+    if not _is_docker_daemon_ready(docker_bin):
+        desktop_bin = _find_docker_desktop_binary()
+        if not desktop_bin:
+            logger.warning("Docker daemon is not running and Docker Desktop executable was not found.")
+            return False
+        logger.info("Qdrant is offline and Docker daemon is stopped; starting Docker Desktop...")
+        if not _start_docker_desktop(desktop_bin):
+            return False
+        while time.monotonic() < deadline:
+            if _is_docker_daemon_ready(docker_bin):
+                break
+            time.sleep(1.5)
+        else:
+            logger.warning("Timed out waiting %.1fs for Docker daemon to start.", wait_seconds)
+            return False
+
+        if _is_qdrant_reachable(target_url):
+            logger.info("Qdrant is now ready at %s", target_url)
+            return True
+
+    compose_file = Path(__file__).resolve().parents[3] / "docker-compose.yml"
+    cmd = (
+        [docker_bin, "compose", "-f", str(compose_file), "up", "-d", "qdrant"]
+        if compose_file.is_file()
+        else [docker_bin, "start", "code-assistant-qdrant"]
+    )
+    try:
+        subprocess.run(
+            cmd,
+            cwd=str(compose_file.parent) if compose_file.is_file() else None,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.warning("Failed to start Qdrant container: %s", exc)
+        return False
+
+    poll_deadline = max(deadline, time.monotonic() + 15.0)
+    while time.monotonic() < poll_deadline:
+        if _is_qdrant_reachable(target_url, timeout=1.5):
+            logger.info("Qdrant is now ready at %s", target_url)
+            return True
+        time.sleep(0.5)
+
+    logger.warning("Timed out waiting for Qdrant at %s", target_url)
+    return False
 
 
 def get_qdrant_connection_params(
@@ -39,6 +196,7 @@ def get_qdrant_client(
 ) -> QdrantClient:
     """Create a QdrantClient from explicit args, environment variables, or config defaults."""
     resolved_url, resolved_key, _ = get_qdrant_connection_params(url=url, api_key=api_key)
+    ensure_qdrant_running(resolved_url)
     return QdrantClient(url=resolved_url, api_key=resolved_key, check_compatibility=False)
 
 

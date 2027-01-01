@@ -1,3 +1,5 @@
+import subprocess
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -246,3 +248,53 @@ def test_factories_dispatch_by_provider_and_mode(monkeypatch):
         indexer_factory.get_indexer()
     with pytest.raises(ValueError, match="Unsupported vector store provider"):
         retriever_factory.get_retriever()
+
+
+def test_ensure_qdrant_running_skips_remote_and_already_reachable(monkeypatch):
+    calls: list[list[str]] = []
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: calls.append(cmd))
+
+    assert semantic_qdrant.ensure_qdrant_running("https://cloud.qdrant.io:6333") is True
+    assert calls == []
+
+    monkeypatch.setattr(semantic_qdrant, "_is_qdrant_reachable", lambda url, timeout=1.5: True)
+    assert semantic_qdrant.ensure_qdrant_running("http://localhost:6333") is True
+    assert calls == []
+
+
+def test_ensure_qdrant_running_starts_container_and_docker_desktop(monkeypatch):
+    state = {"reachable_checks": 0, "daemon_checks": 0}
+    ran_cmds: list[list[str]] = []
+    launched_desktop: list[str] = []
+
+    def _fake_reachable(url: str, *, timeout: float = 1.5) -> bool:
+        state["reachable_checks"] += 1
+        return state["reachable_checks"] >= 3
+
+    def _fake_daemon_ready(_bin: str, *, timeout: float = 3.0) -> bool:
+        state["daemon_checks"] += 1
+        return state["daemon_checks"] >= 2
+
+    monkeypatch.setattr(semantic_qdrant, "_is_qdrant_reachable", _fake_reachable)
+    monkeypatch.setattr(semantic_qdrant, "_find_docker_binary", lambda: "docker")
+    monkeypatch.setattr(semantic_qdrant, "_find_docker_desktop_binary", lambda: "Docker Desktop.exe")
+    monkeypatch.setattr(semantic_qdrant, "_is_docker_daemon_ready", _fake_daemon_ready)
+    monkeypatch.setattr(semantic_qdrant, "_start_docker_desktop", lambda exe: launched_desktop.append(exe) or True)
+    monkeypatch.setattr(semantic_qdrant.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: ran_cmds.append(cmd))
+
+    assert semantic_qdrant.ensure_qdrant_running("http://localhost:6333", wait_seconds=5.0) is True
+    assert launched_desktop == ["Docker Desktop.exe"]
+    assert ran_cmds and ran_cmds[0][:3] == ["docker", "compose", "-f"]
+    assert ran_cmds[0][-1] == "qdrant"
+
+
+def test_ensure_qdrant_running_handles_missing_docker_and_urlopen_error(monkeypatch):
+    def _fail(*args, **kwargs):
+        raise urllib.error.URLError("connection refused")
+
+    monkeypatch.setattr(semantic_qdrant.urllib.request, "urlopen", _fail)
+    assert semantic_qdrant._is_qdrant_reachable("http://localhost:6333") is False
+
+    monkeypatch.setattr(semantic_qdrant, "_find_docker_binary", lambda: None)
+    assert semantic_qdrant.ensure_qdrant_running("http://localhost:6333") is False

@@ -6,7 +6,29 @@
       "env": {
         "GITHUB_PERSONAL_ACCESS_TOKEN": "${GITHUB_TOKEN}"
       },
-      "transport": "stdio"
+      "transport": "stdio",
+      "enabled_tools": [
+        "get_file_contents",
+        "search_repositories",
+        "search_code",
+        "list_commits",
+        "list_issues",
+        "list_pull_requests"
+      ]
+    },
+    "playwright": {
+      "command": "npx",
+      "args": ["-y", "@playwright/mcp@latest"],
+      "transport": "stdio",
+      "enabled_tools": [
+        "browser_navigate",
+        "browser_snapshot",
+        "browser_click",
+        "browser_type",
+        "browser_press_key",
+        "browser_navigate_back",
+        "browser_close"
+      ]
     }
   }
 }

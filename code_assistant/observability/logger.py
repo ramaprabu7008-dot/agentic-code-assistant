@@ -17,9 +17,12 @@ def _resolve_log_level(level_name: str | None) -> int:
 
 
 def configure_logging(verbose: bool = False, level: str | None = None) -> None:
-    """Configure the code_assistant package logger level without touching root handlers."""
+    """Configure package logger level and quiet noisy third-party transport logs."""
     target_level = logging.DEBUG if verbose else _resolve_log_level(level)
     logging.getLogger(_PACKAGE_LOGGER_NAME).setLevel(target_level)
+    driver_level = logging.WARNING if verbose else logging.CRITICAL
+    for noisy_logger in ("elastic_transport", "neo4j", "httpx"):
+        logging.getLogger(noisy_logger).setLevel(driver_level)
 
 
 configure_logging()

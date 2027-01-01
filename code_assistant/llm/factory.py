@@ -82,9 +82,16 @@ def ensure_ollama_running(
         return False
 
     env = os.environ.copy()
-    d_models = Path("D:/appdata/Ollama/models")
-    if d_models.is_dir() and not env.get("OLLAMA_MODELS"):
-        env["OLLAMA_MODELS"] = str(d_models)
+    if not env.get("OLLAMA_MODELS"):
+        for models_dir in (
+            Path("D:/appdata/MovedFromC/ollama_models"),
+            Path("D:/appdata/Ollama/models"),
+        ):
+            if models_dir.is_dir():
+                env["OLLAMA_MODELS"] = str(models_dir)
+                break
+    env.setdefault("OLLAMA_FLASH_ATTENTION", "1")
+    env.setdefault("OLLAMA_KEEP_ALIVE", "15m")
 
     popen_kwargs: dict[str, Any] = {
         "stdin": subprocess.DEVNULL,
@@ -135,6 +142,10 @@ def get_llm():
         kwargs: dict[str, Any] = {"model": model, "temperature": temperature}
         if base_url:
             kwargs["base_url"] = base_url
+        for opt_key in ("reasoning", "num_ctx", "num_thread", "keep_alive"):
+            opt_val = llm_cfg.get(opt_key)
+            if opt_val is not None:
+                kwargs[opt_key] = opt_val
         return ChatOllama(**kwargs)
 
     if provider == "anthropic":

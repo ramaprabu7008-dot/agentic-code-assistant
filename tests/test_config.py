@@ -17,6 +17,7 @@ def test_load_default_config():
     assert cfg["memory"]["keep_last_messages"] == 20
     assert cfg["chromadb"]["collection_name"]
     assert cfg["qdrant"]["collection_name"] == "codebase"
+    assert cfg["skills"]["skills_dir"] == ".code_assistant/skills"
 
 
 def test_load_config_validates_missing_file(tmp_path: Path):

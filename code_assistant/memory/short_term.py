@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
 from langchain.agents.middleware import SummarizationMiddleware
 from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 from code_assistant.config import config
 from code_assistant.llm.factory import get_llm
@@ -14,13 +17,28 @@ from code_assistant.observability.logger import get_logger
 logger = get_logger(__name__)
 
 
-def get_checkpointer(db_path: str | None = None) -> SqliteSaver:
-    """Create and return a persistent SQLite checkpointer for short-term memory."""
+def get_checkpointer_db_path(db_path: str | None = None) -> str:
+    """Resolve and prepare parent directory for the SQLite checkpointer database."""
     target_path = db_path if db_path is not None else str(config["memory"]["db_path"])
     Path(target_path).parent.mkdir(parents=True, exist_ok=True)
     logger.info("Using SQLite checkpointer at %s", target_path)
+    return target_path
+
+
+def get_checkpointer(db_path: str | None = None) -> SqliteSaver:
+    """Create and return a persistent SQLite checkpointer for short-term memory."""
+    target_path = get_checkpointer_db_path(db_path)
     conn = sqlite3.connect(target_path, check_same_thread=False)
     return SqliteSaver(conn)
+
+
+@asynccontextmanager
+async def open_async_checkpointer(db_path: str | None = None) -> AsyncIterator[AsyncSqliteSaver]:
+    """Open an async persistent SQLite checkpointer for async agent/MCP execution."""
+    target_path = get_checkpointer_db_path(db_path)
+    async with AsyncSqliteSaver.from_conn_string(target_path) as checkpointer:
+        await checkpointer.setup()
+        yield checkpointer
 
 
 def get_session_history(thread_id: str, *, db_path: str | None = None) -> list[dict[str, Any]]:

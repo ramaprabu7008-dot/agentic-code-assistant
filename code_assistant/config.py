@@ -14,6 +14,10 @@ class _ProviderModelConfig(BaseModel):
     model: str = Field(min_length=1)
     base_url: str | None = None
     temperature: float = 0.0
+    reasoning: bool | None = None
+    num_ctx: int | None = None
+    num_thread: int | None = None
+    keep_alive: str | int | None = None
 
 
 class _VectorStoreConfig(BaseModel):
@@ -60,6 +64,12 @@ class _MemoryConfig(BaseModel):
     keep_last_messages: int = Field(default=20, gt=0)
 
 
+class _SkillsConfig(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    skills_dir: str = Field(default=".code_assistant/skills", min_length=1)
+
+
 class AppConfig(BaseModel):
     """Validated runtime configuration loaded from config.yaml."""
 
@@ -73,6 +83,7 @@ class AppConfig(BaseModel):
     elasticsearch: _ElasticConfig = Field(default_factory=_ElasticConfig)
     neo4j: _Neo4jConfig = Field(default_factory=_Neo4jConfig)
     memory: _MemoryConfig = Field(default_factory=_MemoryConfig)
+    skills: _SkillsConfig = Field(default_factory=_SkillsConfig)
 
 
 def load_config(config_path: Path | None = None) -> dict[str, Any]:

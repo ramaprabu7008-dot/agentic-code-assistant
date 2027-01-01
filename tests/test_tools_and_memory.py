@@ -1,3 +1,4 @@
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -25,6 +26,8 @@ def test_list_and_read_files_workspace_scoped(tmp_path: Path, monkeypatch):
     # Path traversal outside workspace must be blocked
     assert "Access denied" in tools.list_files.invoke({"directory": ".."})
     assert "Access denied" in tools.read_file.invoke({"filepath": "../secret.txt"})
+    # Remote GitHub URIs should redirect the LLM to GitHub MCP tools
+    assert "get_file_contents" in tools.list_files.invoke({"directory": "github://user/repo"})
 
 
 def test_search_exact_and_query_code_graph_tools(monkeypatch):
@@ -89,10 +92,24 @@ def test_stream_query_filters_tool_messages():
     assert tokens == ["Hello ", "world!"]
 
 
+def test_astream_query_filters_tool_messages():
+    class _AsyncStreamingFakeAgent:
+        async def astream(self, payload, config=None, stream_mode="messages"):
+            yield (AIMessageChunk(content="Async "), {"langgraph_node": "model"})
+            yield (ToolMessage(content="raw tool noise", tool_call_id="t1"), {"langgraph_node": "tools"})
+            yield (AIMessageChunk(content="MCP!"), {"langgraph_node": "model"})
+
+    async def _collect():
+        stream = orchestrator.astream_query("hi", thread_id="s1", agent=_AsyncStreamingFakeAgent())
+        return [token async for token in stream]
+
+    assert asyncio.run(_collect()) == ["Async ", "MCP!"]
+
+
 def test_build_agent_attaches_memory_checkpointer(tmp_path: Path, monkeypatch):
     monkeypatch.setitem(factory.get_checkpointer.__globals__["config"]["memory"], "db_path", str(tmp_path / "m.db"))
     fake_llm = GenericFakeChatModel(messages=iter([AIMessage(content="ok")]))
-    agent = factory.build_agent(fake_llm, use_memory=True)
+    agent = asyncio.run(factory.build_agent(fake_llm, use_memory=True, include_mcp=False))
     assert agent.checkpointer is not None
     assert (tmp_path / "m.db").exists()
     agent.checkpointer.conn.close()
