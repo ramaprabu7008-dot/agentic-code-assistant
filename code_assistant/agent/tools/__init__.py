@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import fnmatch
+import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -8,12 +11,13 @@ from langchain.tools import tool
 from code_assistant.agent.tools.filesystem_tools import (
     append_file,
     delete_file,
+    edit_file,
     file_exists,
     list_directory,
     write_file,
 )
 from code_assistant.agent.tools.terminal_tools import run_command, run_in_directory
-from code_assistant.context.indexers.code_parser import get_source_files
+from code_assistant.context.indexers.code_parser import DEFAULT_SKIP_DIRS, get_source_files
 from code_assistant.context.retrievers.factory import get_retriever
 from code_assistant.context.retrievers.graph_neo4j import retrieve_relations
 from code_assistant.context.retrievers.lexical_es import retrieve as retrieve_lexical
@@ -23,11 +27,16 @@ logger = get_logger(__name__)
 
 _MAX_LIST_FILES = 150
 _MAX_READ_LINES = 200
+_MAX_GREP_MATCHES = 50
+_MAX_GREP_FILE_BYTES = 512 * 1024
 
 __all__ = [
     "append_file",
     "delete_file",
+    "edit_file",
     "file_exists",
+    "glob_files",
+    "grep_search",
     "list_directory",
     "list_files",
     "query_code_graph",
@@ -162,3 +171,92 @@ def query_code_graph(symbol_or_file: str) -> str:
             lines.append(f"  Imported by: {', '.join(file_info['imported_by'])}")
 
     return "\n".join(lines)
+
+
+@tool
+def glob_files(pattern: str, directory: str = ".") -> str:
+    """Find files inside the local workspace matching a glob pattern (e.g. '**/*.py' or '*test*')."""
+    logger.info("Tool called: glob_files pattern=%r in %s", pattern, directory)
+    cleaned_pattern = pattern.strip()
+    if not cleaned_pattern:
+        return "Error: glob pattern cannot be empty."
+
+    target = _resolve_workspace_path(directory)
+    if target is None:
+        return f"Access denied: path '{directory}' is outside the current workspace."
+    if not target.is_dir():
+        return f"Directory not found: {directory}"
+
+    workspace = Path.cwd().resolve()
+    matches: list[str] = []
+    for root, dirs, filenames in os.walk(target):
+        dirs[:] = sorted(d for d in dirs if d not in DEFAULT_SKIP_DIRS)
+        for filename in sorted(filenames):
+            full = Path(root) / filename
+            rel = full.relative_to(workspace).as_posix()
+            rel_from_target = full.relative_to(target).as_posix()
+            if (
+                fnmatch.fnmatch(filename, cleaned_pattern)
+                or fnmatch.fnmatch(rel_from_target, cleaned_pattern)
+                or fnmatch.fnmatch(rel, cleaned_pattern)
+            ):
+                matches.append(rel)
+                if len(matches) >= _MAX_LIST_FILES:
+                    matches.append(f"... (truncated at {_MAX_LIST_FILES} matches)")
+                    return "\n".join(matches)
+
+    return "\n".join(matches) if matches else f"No files matched pattern '{pattern}'."
+
+
+@tool
+def grep_search(
+    pattern: str,
+    directory: str = ".",
+    file_glob: str = "*",
+    case_sensitive: bool = False,
+) -> str:
+    """Search files directly on disk for a regex or literal text pattern (returns path:line: text)."""
+    logger.info("Tool called: grep_search pattern=%r in %s", pattern, directory)
+    if not pattern:
+        return "Error: search pattern cannot be empty."
+
+    target = _resolve_workspace_path(directory)
+    if target is None:
+        return f"Access denied: path '{directory}' is outside the current workspace."
+    if not target.exists():
+        return f"Path not found: {directory}"
+
+    flags = 0 if case_sensitive else re.IGNORECASE
+    try:
+        regex = re.compile(pattern, flags)
+    except re.error:
+        regex = re.compile(re.escape(pattern), flags)
+
+    workspace = Path.cwd().resolve()
+    candidate_files: list[Path] = []
+    if target.is_file():
+        candidate_files = [target]
+    else:
+        for root, dirs, filenames in os.walk(target):
+            dirs[:] = sorted(d for d in dirs if d not in DEFAULT_SKIP_DIRS)
+            for filename in sorted(filenames):
+                if fnmatch.fnmatch(filename, file_glob):
+                    candidate_files.append(Path(root) / filename)
+
+    hits: list[str] = []
+    for path in candidate_files:
+        try:
+            if path.stat().st_size > _MAX_GREP_FILE_BYTES:
+                continue
+            text = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        rel = path.resolve().relative_to(workspace).as_posix()
+        for line_no, line in enumerate(text.splitlines(), start=1):
+            if regex.search(line):
+                hits.append(f"{rel}:{line_no}: {line.strip()[:200]}")
+                if len(hits) >= _MAX_GREP_MATCHES:
+                    hits.append(f"... (showing first {_MAX_GREP_MATCHES} matches)")
+                    return "\n".join(hits)
+
+    return "\n".join(hits) if hits else f"No matches found for '{pattern}'."

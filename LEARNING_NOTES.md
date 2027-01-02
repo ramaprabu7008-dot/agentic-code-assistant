@@ -141,6 +141,15 @@ flowchart TD
   - Attached LangChain **`HumanInTheLoopMiddleware`** in [`factory.py`](code_assistant/agent/factory.py).
   - Built interrupt detection and `Command(resume={"decisions": [...]})` loops across sync & async invoke/stream paths in [`orchestrator.py`](code_assistant/agent/orchestrator.py), with fail-closed rejection when `approval_handler=None`.
   - Built Rich interactive terminal prompts (`[y]es approve`, `[e]dit args`, `[n]o reject`) and `--auto-approve` / `-y` flag in [`main.py`](code_assistant/main.py), covered by [`test_hitl.py`](tests/test_hitl.py).
+- **Claude Code UX & Core Tools:**
+  - Added surgical `edit_file` (unified diff output) and line-sliced `read_file` in [`filesystem_tools.py`](code_assistant/agent/tools/filesystem_tools.py), plus disk-fast `grep_search` & `glob_files` in [`agent/tools/__init__.py`](code_assistant/agent/tools/__init__.py).
+  - Added automatic workspace memory loading (`CLAUDE.md` / `AGENTS.md`) and `/init` generator in [`project_instructions.py`](code_assistant/context/project_instructions.py).
+  - Upgraded CLI REPL to support natural chat directly at `>` (no `/ask` required), live `* Calling tool(...)` feedback, colored unified diffs in HITL prompts, plus `/skills` and `/tools` inspection commands.
+- **Production Guardrails Layer ([`code_assistant/guardrails/`](code_assistant/guardrails/__init__.py)):**
+  - Built hybrid 3-layer production defense in [`policies.py`](code_assistant/guardrails/policies.py), [`model_judge.py`](code_assistant/guardrails/model_judge.py), and [`ContentGuardrailsMiddleware`](code_assistant/guardrails/middleware.py):
+    1. **Layer 1 — Deterministic Rules (~1ms):** Length bounds (`max_input_chars`), prompt-injection regex, API-key/private-key/card secret redaction, `.env`/SSH/OS path blocking, workspace boundary, and hardened cross-platform shell filter.
+    2. **Layer 2 — Model-based Safety Judge (`qwen2.5:3b`):** Fast local semantic classifier (`ModelSafetyJudge`) with structured JSON verdict, LRU cache, timeout budget, and `fail_open` fallback — catches subtle disguised jailbreaks before the main `qwen3:8b` agent runs.
+    3. **Layer 3 — Execution Limits & HITL:** `ModelCallLimitMiddleware`, `ToolCallLimitMiddleware`, tool output secret scrubbing, and `HumanInTheLoopMiddleware` (`/guardrails` status table).
 
 ### Key Revision Notes
 - **HITL Execution Flow:**
@@ -165,3 +174,4 @@ flowchart TD
 | **MCP + Tool Deduplication** | Connects GitHub/Playwright/Filesystem cleanly | `code_assistant/mcp/client.py`, `agent/factory.py` |
 | **3-Tier Skills** | Saves prompt tokens via lazy skill loading | `code_assistant/skills/registry.py`, `skill_tools.py` |
 | **Human-in-the-Loop (HITL)** | Requires human approval before write/delete/shell actions | `code_assistant/agent/factory.py`, `orchestrator.py`, `main.py` |
+| **Hybrid Security Guardrails** | Layer-1 rules + Layer-2 `qwen2.5:3b` semantic judge + HITL | `code_assistant/guardrails/` (`policies.py`, `model_judge.py`, `middleware.py`) |

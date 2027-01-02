@@ -47,3 +47,20 @@ hitl:
     - append_file
     - edit_file
     - move_file
+
+guardrails:
+  enabled: true
+  block_prompt_injection: true
+  redact_secrets: true
+  protect_sensitive_paths: true
+  restrict_workspace: true
+  max_input_chars: 16000
+  model_call_limit: 15
+  browser_tool_limit: 5
+  model_based:
+    enabled: true
+    provider: ollama
+    model: qwen2.5:3b
+    base_url: http://localhost:11434/v1
+    fail_open: true
+    timeout_seconds: 15.0

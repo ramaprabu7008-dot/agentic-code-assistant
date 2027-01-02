@@ -66,9 +66,12 @@ def test_build_agent_registers_all_tools():
     registered = set(tools_node.bound._tools_by_name.keys())
     assert {
         "search_codebase",
+        "grep_search",
+        "glob_files",
         "run_command",
         "run_in_directory",
         "read_file",
+        "edit_file",
         "write_file",
         "append_file",
         "delete_file",

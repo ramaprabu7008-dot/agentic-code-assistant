@@ -9,6 +9,8 @@ from langchain_core.messages import AIMessage, AIMessageChunk
 from langgraph.types import Command
 
 from code_assistant.agent.factory import build_agent
+from code_assistant.config import config
+from code_assistant.guardrails.policies import check_input_safety, redact_sensitive_text
 from code_assistant.mcp.client import open_mcp_tools
 from code_assistant.memory.short_term import open_async_checkpointer
 from code_assistant.observability.logger import get_logger
@@ -16,6 +18,39 @@ from code_assistant.observability.logger import get_logger
 logger = get_logger(__name__)
 
 ApprovalHandler = Callable[[dict[str, Any]], Any]
+ToolCallHandler = Callable[[str, dict[str, Any]], Any]
+
+
+def _prepare_query(question: str) -> tuple[str | None, str | None]:
+    """Validate and sanitize user input against configured guardrails before invoking an agent."""
+    cleaned = question.strip()
+    if not cleaned:
+        return None, "Please enter a valid question."
+
+    cfg = config.get("guardrails", {})
+    if not isinstance(cfg, dict) or not cfg.get("enabled", True):
+        return cleaned, None
+
+    check = check_input_safety(
+        cleaned,
+        max_chars=int(cfg.get("max_input_chars", 16000)),
+        block_injection=bool(cfg.get("block_prompt_injection", True)),
+    )
+    if not check.allowed:
+        logger.warning("Query rejected by input guardrails (%s)", check.category)
+        return None, f"Request blocked by security guardrails ({check.category}): {check.reason}"
+
+    if cfg.get("redact_secrets", True):
+        cleaned = redact_sensitive_text(cleaned)
+    return cleaned, None
+
+
+def _sanitize_output(text: str) -> str:
+    """Redact any secret tokens in agent output when output redaction is enabled."""
+    cfg = config.get("guardrails", {})
+    if isinstance(cfg, dict) and cfg.get("enabled", True) and cfg.get("redact_secrets", True):
+        return redact_sensitive_text(text)
+    return text
 
 
 def _extract_text(content: Any) -> str:
@@ -96,13 +131,24 @@ def _normalize_decisions(result: Any) -> list[dict[str, Any]]:
     )
 
 
-def _split_stream_item(item: Any, supports_updates: bool) -> tuple[Any | None, str | None]:
+def _split_stream_item(
+    item: Any,
+    supports_updates: bool,
+    on_tool_call: ToolCallHandler | None = None,
+) -> tuple[Any | None, str | None]:
     """Extract (pending_interrupts, text_token) from a sync/async LangGraph stream item."""
     if supports_updates:
         mode, chunk = item
         if mode == "updates":
-            interrupts = chunk["__interrupt__"] if isinstance(chunk, dict) and "__interrupt__" in chunk else None
-            return interrupts, None
+            if isinstance(chunk, dict):
+                if on_tool_call is not None and "model" in chunk and isinstance(chunk["model"], dict):
+                    for msg in chunk["model"].get("messages", []):
+                        if isinstance(msg, AIMessage) and msg.tool_calls:
+                            for call in msg.tool_calls:
+                                on_tool_call(str(call.get("name", "")), call.get("args") or {})
+                if "__interrupt__" in chunk:
+                    return chunk["__interrupt__"], None
+            return None, None
         msg_item = chunk
     else:
         msg_item = item
@@ -140,6 +186,11 @@ def _resolve_decisions_sync(
     return _normalize_decisions(result)
 
 
+def _has_checkpointer(agent: Any) -> bool:
+    """Return True when agent has an attached checkpointer supporting state inspection."""
+    return getattr(agent, "checkpointer", None) is not None
+
+
 def _invoke_agent_sync(
     active_agent: Any,
     cleaned: str,
@@ -157,7 +208,7 @@ def _invoke_agent_sync(
             response = active_agent.invoke(current_input)
 
         raw_interrupts = response.get("__interrupt__") if isinstance(response, dict) else None
-        if not raw_interrupts and hasattr(active_agent, "get_state"):
+        if not raw_interrupts and hasattr(active_agent, "get_state") and _has_checkpointer(active_agent):
             raw_interrupts = getattr(active_agent.get_state(run_config), "interrupts", None)
 
         hitl_payload = _extract_hitl_payload(raw_interrupts)
@@ -193,7 +244,7 @@ async def _invoke_agent_async(
             response = await active_agent.ainvoke(current_input)
 
         raw_interrupts = response.get("__interrupt__") if isinstance(response, dict) else None
-        if not raw_interrupts and hasattr(active_agent, "aget_state"):
+        if not raw_interrupts and hasattr(active_agent, "aget_state") and _has_checkpointer(active_agent):
             state = await active_agent.aget_state(run_config)
             raw_interrupts = getattr(state, "interrupts", None)
 
@@ -211,6 +262,7 @@ async def _stream_agent_async(
     thread_id: str,
     *,
     approval_handler: ApprovalHandler | None = None,
+    on_tool_call: ToolCallHandler | None = None,
 ) -> AsyncIterator[str]:
     if not hasattr(active_agent, "astream"):
         yield await _invoke_agent_async(
@@ -234,13 +286,13 @@ async def _stream_agent_async(
 
         pending_interrupts: Any = None
         async for item in active_agent.astream(current_input, **kwargs):
-            interrupts, text = _split_stream_item(item, supports_updates)
+            interrupts, text = _split_stream_item(item, supports_updates, on_tool_call=on_tool_call)
             if interrupts is not None:
                 pending_interrupts = interrupts
             elif text is not None:
                 yield text
 
-        if not pending_interrupts and supports_updates:
+        if not pending_interrupts and supports_updates and _has_checkpointer(active_agent):
             state = await active_agent.aget_state(run_config)
             pending_interrupts = getattr(state, "interrupts", None)
 
@@ -259,27 +311,31 @@ async def ahandle_query(
     agent: Any = None,
     approval_handler: ApprovalHandler | None = None,
 ) -> str:
-    """Async entry point for user queries - handles HITL approvals and returns the final answer."""
-    cleaned = question.strip()
-    if not cleaned:
-        return "Please enter a valid question."
+    """Async entry point for user queries - applies guardrails, handles HITL approvals, and returns answer."""
+    cleaned, blocked_msg = _prepare_query(question)
+    if blocked_msg is not None or cleaned is None:
+        return blocked_msg or "Please enter a valid question."
 
     logger.info("Handling query (async): %s (thread=%s)", cleaned, thread_id)
     if agent is not None:
-        return await _invoke_agent_async(
-            agent,
-            cleaned,
-            thread_id,
-            approval_handler=approval_handler,
+        return _sanitize_output(
+            await _invoke_agent_async(
+                agent,
+                cleaned,
+                thread_id,
+                approval_handler=approval_handler,
+            )
         )
 
     async with open_async_checkpointer() as checkpointer, open_mcp_tools() as mcp_tools:
         active_agent = await build_agent(checkpointer=checkpointer, mcp_tools=mcp_tools)
-        return await _invoke_agent_async(
-            active_agent,
-            cleaned,
-            thread_id,
-            approval_handler=approval_handler,
+        return _sanitize_output(
+            await _invoke_agent_async(
+                active_agent,
+                cleaned,
+                thread_id,
+                approval_handler=approval_handler,
+            )
         )
 
 
@@ -289,11 +345,12 @@ async def astream_query(
     *,
     agent: Any = None,
     approval_handler: ApprovalHandler | None = None,
+    on_tool_call: ToolCallHandler | None = None,
 ) -> AsyncIterator[str]:
-    """Stream text tokens asynchronously, pausing cleanly for any HITL approvals."""
-    cleaned = question.strip()
-    if not cleaned:
-        yield "Please enter a valid question."
+    """Stream text tokens asynchronously, applying input/output guardrails and HITL approvals."""
+    cleaned, blocked_msg = _prepare_query(question)
+    if blocked_msg is not None or cleaned is None:
+        yield blocked_msg or "Please enter a valid question."
         return
 
     logger.info("Streaming query (async): %s (thread=%s)", cleaned, thread_id)
@@ -303,8 +360,9 @@ async def astream_query(
             cleaned,
             thread_id,
             approval_handler=approval_handler,
+            on_tool_call=on_tool_call,
         ):
-            yield token
+            yield _sanitize_output(token)
         return
 
     async with open_async_checkpointer() as checkpointer, open_mcp_tools() as mcp_tools:
@@ -314,8 +372,9 @@ async def astream_query(
             cleaned,
             thread_id,
             approval_handler=approval_handler,
+            on_tool_call=on_tool_call,
         ):
-            yield token
+            yield _sanitize_output(token)
 
 
 def handle_query(
@@ -326,9 +385,9 @@ def handle_query(
     approval_handler: ApprovalHandler | None = None,
 ) -> str:
     """Synchronous entry point for user queries, SqliteSaver agents, and sync test doubles."""
-    cleaned = question.strip()
-    if not cleaned:
-        return "Please enter a valid question."
+    cleaned, blocked_msg = _prepare_query(question)
+    if blocked_msg is not None or cleaned is None:
+        return blocked_msg or "Please enter a valid question."
 
     logger.info("Handling query: %s (thread=%s)", cleaned, thread_id)
     if agent is None:
@@ -337,14 +396,16 @@ def handle_query(
         )
 
     if hasattr(agent, "invoke"):
-        return _invoke_agent_sync(agent, cleaned, thread_id, approval_handler=approval_handler)
+        return _sanitize_output(_invoke_agent_sync(agent, cleaned, thread_id, approval_handler=approval_handler))
 
-    return asyncio.run(
-        _invoke_agent_async(
-            agent,
-            cleaned,
-            thread_id,
-            approval_handler=approval_handler,
+    return _sanitize_output(
+        asyncio.run(
+            _invoke_agent_async(
+                agent,
+                cleaned,
+                thread_id,
+                approval_handler=approval_handler,
+            )
         )
     )
 
@@ -357,9 +418,9 @@ def stream_query(
     approval_handler: ApprovalHandler | None = None,
 ) -> Iterator[str]:
     """Synchronous streaming helper for callers providing a sync agent double."""
-    cleaned = question.strip()
-    if not cleaned:
-        yield "Please enter a valid question."
+    cleaned, blocked_msg = _prepare_query(question)
+    if blocked_msg is not None or cleaned is None:
+        yield blocked_msg or "Please enter a valid question."
         return
 
     logger.info("Streaming query: %s (thread=%s)", cleaned, thread_id)
@@ -399,9 +460,9 @@ def stream_query(
             if interrupts is not None:
                 pending_interrupts = interrupts
             elif text is not None:
-                yield text
+                yield _sanitize_output(text)
 
-        if not pending_interrupts and supports_updates:
+        if not pending_interrupts and supports_updates and _has_checkpointer(agent):
             pending_interrupts = getattr(agent.get_state(run_config), "interrupts", None)
 
         hitl_payload = _extract_hitl_payload(pending_interrupts)

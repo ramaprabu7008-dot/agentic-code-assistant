@@ -88,6 +88,31 @@ class _HitlConfig(BaseModel):
     interrupt_on: list[str] = Field(default_factory=lambda: list(_DEFAULT_HITL_TOOLS))
 
 
+class _ModelBasedGuardrailConfig(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    enabled: bool = True
+    provider: str = Field(default="ollama", min_length=1)
+    model: str = Field(default="qwen2.5:3b", min_length=1)
+    base_url: str | None = "http://localhost:11434/v1"
+    fail_open: bool = True
+    timeout_seconds: float = Field(default=15.0, gt=0)
+
+
+class _GuardrailsConfig(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    enabled: bool = True
+    block_prompt_injection: bool = True
+    redact_secrets: bool = True
+    protect_sensitive_paths: bool = True
+    restrict_workspace: bool = True
+    max_input_chars: int = Field(default=16000, gt=0)
+    model_call_limit: int = Field(default=15, gt=0)
+    browser_tool_limit: int = Field(default=5, gt=0)
+    model_based: _ModelBasedGuardrailConfig = Field(default_factory=_ModelBasedGuardrailConfig)
+
+
 class AppConfig(BaseModel):
     """Validated runtime configuration loaded from config.yaml."""
 
@@ -103,6 +128,7 @@ class AppConfig(BaseModel):
     memory: _MemoryConfig = Field(default_factory=_MemoryConfig)
     skills: _SkillsConfig = Field(default_factory=_SkillsConfig)
     hitl: _HitlConfig = Field(default_factory=_HitlConfig)
+    guardrails: _GuardrailsConfig = Field(default_factory=_GuardrailsConfig)
 
 
 def load_config(config_path: Path | None = None) -> dict[str, Any]:

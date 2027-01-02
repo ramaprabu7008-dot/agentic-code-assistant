@@ -5,18 +5,17 @@ import subprocess
 
 from langchain.tools import tool
 
+from code_assistant.guardrails.policies import validate_command_safety
 from code_assistant.observability.logger import get_logger
 
 logger = get_logger(__name__)
 
-_BLOCKED_COMMANDS = ("rm -rf /", "mkfs", "dd if=", ":(){:|:&};:")
 _TIMEOUT_SECONDS = 30
 
 
 def _is_blocked(command: str) -> bool:
-    """Reject destructive shell patterns before invoking subprocess."""
-    lowered = command.lower()
-    return any(blocked in lowered for blocked in _BLOCKED_COMMANDS)
+    """Reject destructive or secret-exfiltrating shell patterns before invoking subprocess."""
+    return not validate_command_safety(command).allowed
 
 
 def _format_result(result: subprocess.CompletedProcess[str]) -> str:

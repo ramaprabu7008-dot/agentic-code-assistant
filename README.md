@@ -32,10 +32,13 @@ flowchart LR
   - `search_codebase`: Semantic vector search (`Qdrant` / `ChromaDB`).
   - `search_exact`: Fast keyword/symbol search (`Elasticsearch`).
   - `query_code_graph`: Imports, symbol definitions, and function call relationships (`Neo4j`).
-  - `list_files` / `read_file` / `filesystem_tools`: Workspace inspection plus `write_file`, `append_file`, `delete_file`, `list_directory`, and `file_exists`.
+  - `list_files` / `glob_files` / `grep_search` / `read_file` / `edit_file` / `filesystem_tools`: Fast workspace globbing, regex search, line-sliced reads, surgical diff edits (`edit_file`), plus `write_file`, `append_file`, `delete_file`, `list_directory`, and `file_exists`.
+  - **Workspace Memory (`CLAUDE.md` / `/init`):** Automatically loads `CLAUDE.md` / `AGENTS.md` project instructions at startup (generate one with `/init`).
+  - **Interactive Claude Code UX:** Chat naturally at `>` without `/ask`, see live `Calling tool(...)` indicators, inspect `/skills` & `/tools`, and review colored diff previews before HITL edits.
   - **Progressive Skills System ([Architecture Docs](code_assistant/skills/README.md)):** 3-tier lazy-loading skill catalog (`.code_assistant/skills/*/SKILL.md`) via `SkillRegistry` & `load_skill` so full instructions load only on demand.
   - `run_command` / `run_in_directory`: Timeout-protected shell execution with destructive command blocking.
   - **Human-in-the-Loop (HITL) Approval:** High-impact actions (`delete_file`, `run_command`, `run_in_directory`, `write_file`, `append_file`, `edit_file`, `move_file`) pause cleanly via LangChain `HumanInTheLoopMiddleware` so you can **approve**, **edit arguments**, or **reject** before execution (pass `--auto-approve` / `-y` for unattended runs).
+  - **Production Security & Reliability Guardrails (`guardrails/`):** Hybrid 3-layer defense — Layer 1 fast deterministic rules (prompt-injection filter, secret/API-key/PII redaction, `.env`/SSH/system path shielding, workspace boundary, cross-platform shell filter), Layer 2 local **Model-based Safety Judge** (`qwen2.5:3b` semantic classification with LRU cache & fail-open toggle), and Layer 3 call-limit middleware & HITL approvals (`/guardrails`).
   - **Build & Revision Log:** Full Day 1 to Day 8 architecture & study notes documented in [`LEARNING_NOTES.md`](LEARNING_NOTES.md).
   - **MCP Integrations & Guardrails:** Connects to **GitHub MCP** (`@modelcontextprotocol/server-github`), **Filesystem MCP** (`@modelcontextprotocol/server-filesystem`), and **Playwright Browser MCP** (`@playwright/mcp@latest`) via persistent stdio sessions in `mcp_servers.json`, protected by `ModelCallLimitMiddleware` & `ToolCallLimitMiddleware`.
 - **Interactive CLI & Persistent Memory:** Install with `pipx` and run inside *any* project folder with live token streaming and persistent SQLite short-term memory across restarts (`/new_session`, `/switch`, `/session`).
@@ -49,8 +52,8 @@ code_assistant/
 │   ├── factory.py              # Tool-calling agent builder + SQLite checkpointer
 │   ├── orchestrator.py         # Query execution & live token streaming
 │   └── tools/
-│       ├── __init__.py         # search_codebase, search_exact, query_code_graph, list_files, read_file
-│       ├── filesystem_tools.py # read_file, write_file, append_file, delete_file, list_directory, file_exists
+│       ├── __init__.py         # search_codebase, grep_search, glob_files, search_exact, query_code_graph, list_files
+│       ├── filesystem_tools.py # read_file (with line ranges), edit_file (diff), write/append/delete/list/exists
 │       └── terminal_tools.py   # run_command & run_in_directory shell tools with safety guardrails
 ├── mcp/
 │   ├── config.py               # JSON loader with ${VAR} & dynamic ${CWD} substitution
@@ -59,6 +62,7 @@ code_assistant/
 │   ├── session.py              # Persistent session ID tracking (get/new/switch)
 │   └── short_term.py           # LangGraph SqliteSaver + SummarizationMiddleware STM
 ├── context/
+│   ├── project_instructions.py # Auto-loads CLAUDE.md / AGENTS.md & generates /init template
 │   ├── indexers/
 │   │   ├── code_parser.py      # Tree-sitter AST + line-window chunker
 │   │   ├── factory.py          # Config-driven vector indexer & inspector dispatch
@@ -76,6 +80,11 @@ code_assistant/
 │       └── graph_neo4j.py      # Cypher relation queries in Neo4j
 ├── llm/
 │   └── factory.py              # LLM & embedding provider factory + auto-start local Ollama server
+├── guardrails/
+│   ├── __init__.py             # Public exports for guardrail policies, judge & middleware
+│   ├── policies.py             # Layer-1 deterministic injection, secret, path & shell rules
+│   ├── model_judge.py          # Layer-2 ModelSafetyJudge classifier (local qwen2.5:3b + cache)
+│   └── middleware.py           # Hybrid ContentGuardrailsMiddleware (before_model, wrap_tool_call, after_agent)
 ├── observability/
 │   └── logger.py               # Configurable logging
 ├── skills/
@@ -142,7 +151,12 @@ code_assistant /path/to/another/project
 
 | Command | Description |
 | --- | --- |
-| `/ask <question>` | Stream an AI answer grounded in indexed code & tools |
+| `<question>` | Ask or instruct the agent directly (no `/ask` prefix required) |
+| `/ask <question>` | Explicit alias to ask a question about the codebase |
+| `/init [--force]` | Generate a starter `CLAUDE.md` project guide in the active workspace |
+| `/skills` | List discovered workspace skills (`.code_assistant/skills/`) |
+| `/tools` | Show all registered local + MCP tools and `[HITL]` / `[AUTO]` status |
+| `/guardrails` | Display active input, secret redaction, path, shell, and call-limit policies |
 | `/index [path]` | Re-index semantic (Qdrant/Chroma), lexical (ES), and graph (Neo4j) stores |
 | `/show_index` | Inspect stored chunks, metadata, and previews (`/show_semantic_index` alias) |
 | `/status` | Show active workspace, session ID, models, and indexed chunk count |

@@ -20,6 +20,13 @@ def test_load_default_config():
     assert cfg["skills"]["skills_dir"] == ".code_assistant/skills"
     assert cfg["hitl"]["enabled"] is True
     assert "delete_file" in cfg["hitl"]["interrupt_on"]
+    assert cfg["guardrails"]["enabled"] is True
+    assert cfg["guardrails"]["block_prompt_injection"] is True
+    assert cfg["guardrails"]["redact_secrets"] is True
+    assert cfg["guardrails"]["protect_sensitive_paths"] is True
+    assert cfg["guardrails"]["restrict_workspace"] is True
+    assert cfg["guardrails"]["model_based"]["enabled"] is True
+    assert cfg["guardrails"]["model_based"]["model"] == "qwen2.5:3b"
 
 
 def test_load_config_validates_missing_file(tmp_path: Path):
