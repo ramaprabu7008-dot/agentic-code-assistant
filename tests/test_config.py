@@ -18,6 +18,8 @@ def test_load_default_config():
     assert cfg["chromadb"]["collection_name"]
     assert cfg["qdrant"]["collection_name"] == "codebase"
     assert cfg["skills"]["skills_dir"] == ".code_assistant/skills"
+    assert cfg["hitl"]["enabled"] is True
+    assert "delete_file" in cfg["hitl"]["interrupt_on"]
 
 
 def test_load_config_validates_missing_file(tmp_path: Path):

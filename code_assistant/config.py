@@ -70,6 +70,24 @@ class _SkillsConfig(BaseModel):
     skills_dir: str = Field(default=".code_assistant/skills", min_length=1)
 
 
+_DEFAULT_HITL_TOOLS = (
+    "delete_file",
+    "run_command",
+    "run_in_directory",
+    "write_file",
+    "append_file",
+    "edit_file",
+    "move_file",
+)
+
+
+class _HitlConfig(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    enabled: bool = True
+    interrupt_on: list[str] = Field(default_factory=lambda: list(_DEFAULT_HITL_TOOLS))
+
+
 class AppConfig(BaseModel):
     """Validated runtime configuration loaded from config.yaml."""
 
@@ -84,6 +102,7 @@ class AppConfig(BaseModel):
     neo4j: _Neo4jConfig = Field(default_factory=_Neo4jConfig)
     memory: _MemoryConfig = Field(default_factory=_MemoryConfig)
     skills: _SkillsConfig = Field(default_factory=_SkillsConfig)
+    hitl: _HitlConfig = Field(default_factory=_HitlConfig)
 
 
 def load_config(config_path: Path | None = None) -> dict[str, Any]:

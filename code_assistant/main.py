@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import inspect
+import json
 import os
 import sys
 from contextlib import nullcontext
@@ -14,6 +15,7 @@ from typing import Any
 from dotenv import load_dotenv
 from rich.console import Console
 from rich.markup import escape
+from rich.panel import Panel
 from rich.prompt import Prompt
 
 # Load .env before importing package modules so env-dependent SDKs pick up settings.
@@ -261,6 +263,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         help="Skip external MCP servers for faster local-only tool execution",
     )
     parser.add_argument(
+        "-y",
+        "--auto-approve",
+        action="store_true",
+        help="Skip interactive human-in-the-loop prompts for file-write and shell tools",
+    )
+    parser.add_argument(
         "-v",
         "--verbose",
         action="store_true",
@@ -284,7 +292,91 @@ def _accepts_kwarg(fn: Any, name: str) -> bool:
     return name in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
 
 
-async def _execute_ask(question: str, agent, thread_id: str = "default") -> None:
+def _prompt_edited_args(original_args: dict[str, Any]) -> dict[str, Any] | None:
+    """Ask the user for replacement JSON arguments; return None if cancelled."""
+    console.print("[dim]Enter updated JSON arguments (or leave blank to cancel):[/dim]")
+    while True:
+        raw = Prompt.ask("Edited JSON", default=json.dumps(original_args)).strip()
+        if not raw:
+            return None
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            console.print(f"[red]Invalid JSON: {exc}. Try again.[/red]")
+            continue
+        if not isinstance(parsed, dict):
+            console.print("[red]Arguments must be a JSON object (e.g. {\"key\": \"value\"}).[/red]")
+            continue
+        return parsed
+
+
+def _prompt_hitl_approval(hitl_request: dict[str, Any]) -> list[dict[str, Any]]:
+    """Interactive terminal prompt letting the user approve, edit, or reject pending tool calls."""
+    action_requests = hitl_request.get("action_requests", [])
+    review_configs = hitl_request.get("review_configs", [])
+    decisions: list[dict[str, Any]] = []
+    total = len(action_requests)
+
+    console.print()
+    for idx, action in enumerate(action_requests):
+        tool_name = str(action.get("name", "unknown"))
+        tool_args = action.get("args", {})
+        allowed = (
+            review_configs[idx].get("allowed_decisions", ["approve", "edit", "reject"])
+            if idx < len(review_configs)
+            else ["approve", "edit", "reject"]
+        )
+        formatted_args = escape(json.dumps(tool_args, indent=2, default=str))
+        header = f"Human Approval Required ({idx + 1}/{total})" if total > 1 else "Human Approval Required"
+        console.print(
+            Panel.fit(
+                f"[bold yellow]Tool:[/bold yellow] [bold]{escape(tool_name)}[/bold]\n"
+                f"[bold yellow]Args:[/bold yellow]\n{formatted_args}",
+                title=f"[bold red]{header}[/bold red]",
+                border_style="yellow",
+            )
+        )
+
+        choices = ["y"]
+        labels = ["[y]es approve"]
+        if "edit" in allowed:
+            choices.append("e")
+            labels.append("[e]dit args")
+        choices.append("n")
+        labels.append("[n]o reject")
+
+        choice = Prompt.ask(
+            f"Action ({', '.join(labels)})",
+            choices=choices,
+            default="n",
+        ).strip().lower()
+
+        if choice == "y":
+            decisions.append({"type": "approve"})
+        elif choice == "e" and "edit" in allowed:
+            edited_args = _prompt_edited_args(tool_args if isinstance(tool_args, dict) else {})
+            if edited_args is None:
+                decisions.append({"type": "reject", "message": "User cancelled tool argument edit."})
+            else:
+                decisions.append({"type": "edit", "edited_action": {"name": tool_name, "args": edited_args}})
+        else:
+            reason = Prompt.ask("Rejection reason (optional)", default="").strip()
+            decision: dict[str, Any] = {"type": "reject"}
+            if reason:
+                decision["message"] = reason
+            decisions.append(decision)
+
+    console.print("[dim]Resuming agent...[/dim]\n")
+    return decisions
+
+
+async def _execute_ask(
+    question: str,
+    agent,
+    thread_id: str = "default",
+    *,
+    approval_handler: Any = None,
+) -> None:
     logger.info("Ask command received: %s", question)
     console.print(f"[dim]Searching for: {question}...[/dim]\n")
     try:
@@ -295,7 +387,10 @@ async def _execute_ask(question: str, agent, thread_id: str = "default") -> None
                 sys.stdout.flush()
                 has_output = True
         else:
-            async for token in astream_query(question, thread_id=thread_id, agent=agent):
+            stream_kwargs: dict[str, Any] = {}
+            if approval_handler is not None and _accepts_kwarg(astream_query, "approval_handler"):
+                stream_kwargs["approval_handler"] = approval_handler
+            async for token in astream_query(question, thread_id=thread_id, agent=agent, **stream_kwargs):
                 console.print(token, end="", markup=False, highlight=False)
                 sys.stdout.flush()
                 has_output = True
@@ -313,7 +408,10 @@ async def _run_session(args: argparse.Namespace, llm: Any, index: Any, session_i
     needs_checkpointer = _accepts_kwarg(build_agent, "checkpointer")
     accepts_include_mcp = _accepts_kwarg(build_agent, "include_mcp")
     accepts_mcp_tools = _accepts_kwarg(build_agent, "mcp_tools")
+    accepts_use_hitl = _accepts_kwarg(build_agent, "use_hitl")
     use_mcp = not getattr(args, "no_mcp", False)
+    auto_approve = bool(getattr(args, "auto_approve", False))
+    approval_handler = None if auto_approve else _prompt_hitl_approval
 
     checkpointer_ctx = open_async_checkpointer() if needs_checkpointer else nullcontext(None)
     mcp_ctx = open_mcp_tools() if (use_mcp and accepts_mcp_tools) else nullcontext(None)
@@ -327,6 +425,8 @@ async def _run_session(args: argparse.Namespace, llm: Any, index: Any, session_i
                 build_kwargs["include_mcp"] = use_mcp
             if accepts_mcp_tools and session_mcp_tools is not None:
                 build_kwargs["mcp_tools"] = session_mcp_tools
+            if accepts_use_hitl and auto_approve:
+                build_kwargs["use_hitl"] = False
             maybe_agent = build_agent(llm, **build_kwargs)
             agent = await maybe_agent if inspect.isawaitable(maybe_agent) else maybe_agent
         except Exception as exc:
@@ -339,7 +439,7 @@ async def _run_session(args: argparse.Namespace, llm: Any, index: Any, session_i
             if not cleaned_question:
                 console.print("[yellow]Please provide a non-empty question with --ask.[/yellow]")
                 return 1
-            await _execute_ask(cleaned_question, agent, thread_id=session_id)
+            await _execute_ask(cleaned_question, agent, thread_id=session_id, approval_handler=approval_handler)
             return 0
 
         console.print("Type [bold]'/help'[/bold] for commands or [bold]'/exit'[/bold] to quit\n")
@@ -399,7 +499,7 @@ async def _run_session(args: argparse.Namespace, llm: Any, index: Any, session_i
                 if not question:
                     console.print("[yellow]Please provide a question after /ask.[/yellow]")
                     continue
-                await _execute_ask(question, agent, thread_id=session_id)
+                await _execute_ask(question, agent, thread_id=session_id, approval_handler=approval_handler)
 
             elif lowered in ("/show_semantic_index", "/show_index"):
                 logger.info("Showing semantic index")

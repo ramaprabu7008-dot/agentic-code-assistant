@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Any
 
 from langchain_core.messages import AIMessage, AIMessageChunk
+from langgraph.types import Command
 
 from code_assistant.agent.factory import build_agent
 from code_assistant.mcp.client import open_mcp_tools
@@ -13,6 +14,8 @@ from code_assistant.memory.short_term import open_async_checkpointer
 from code_assistant.observability.logger import get_logger
 
 logger = get_logger(__name__)
+
+ApprovalHandler = Callable[[dict[str, Any]], Any]
 
 
 def _extract_text(content: Any) -> str:
@@ -37,58 +40,257 @@ def _accepts_config(method: Any) -> bool:
     return "config" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
 
 
-async def _invoke_agent_async(active_agent: Any, cleaned: str, thread_id: str) -> str:
-    payload = {"messages": [{"role": "user", "content": cleaned}]}
-    if hasattr(active_agent, "ainvoke"):
-        if _accepts_config(active_agent.ainvoke):
-            response = await active_agent.ainvoke(payload, config={"configurable": {"thread_id": thread_id}})
-        else:
-            response = await active_agent.ainvoke(payload)
-        return _extract_text(response["messages"][-1].content)
+def _extract_hitl_payload(raw_interrupts: Any) -> dict[str, Any] | None:
+    """Merge pending LangGraph Interrupt payloads into one normalized HITLRequest dict."""
+    if not raw_interrupts:
+        return None
+    items = raw_interrupts if isinstance(raw_interrupts, (list, tuple)) else [raw_interrupts]
 
-    if _accepts_config(active_agent.invoke):
-        response = active_agent.invoke(payload, config={"configurable": {"thread_id": thread_id}})
+    action_requests: list[dict[str, Any]] = []
+    review_configs: list[dict[str, Any]] = []
+    for item in items:
+        value = getattr(item, "value", item)
+        if not isinstance(value, dict):
+            continue
+        if "action_requests" in value:
+            action_requests.extend(value.get("action_requests") or [])
+            review_configs.extend(value.get("review_configs") or [])
+        elif value.get("type") == "tool_approval":
+            action_requests.append(
+                {
+                    "name": value.get("name", ""),
+                    "args": value.get("args", {}),
+                    "description": value.get("description", ""),
+                }
+            )
+            review_configs.append(
+                {
+                    "action_name": value.get("name", ""),
+                    "allowed_decisions": ["approve", "edit", "reject"],
+                }
+            )
+
+    if not action_requests:
+        return None
+    return {"action_requests": action_requests, "review_configs": review_configs}
+
+
+def _default_reject_decisions(hitl_payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Fail closed by rejecting all pending tool calls when no approval handler is available."""
+    return [
+        {
+            "type": "reject",
+            "message": "Tool execution requires human approval and no approval handler was provided.",
+        }
+        for _ in hitl_payload.get("action_requests", [])
+    ]
+
+
+def _normalize_decisions(result: Any) -> list[dict[str, Any]]:
+    if isinstance(result, dict) and "decisions" in result:
+        return list(result["decisions"])
+    if isinstance(result, list):
+        return result
+    raise TypeError(
+        f"approval_handler must return a list of decisions or {{'decisions': [...]}}, got {type(result)!r}"
+    )
+
+
+def _split_stream_item(item: Any, supports_updates: bool) -> tuple[Any | None, str | None]:
+    """Extract (pending_interrupts, text_token) from a sync/async LangGraph stream item."""
+    if supports_updates:
+        mode, chunk = item
+        if mode == "updates":
+            interrupts = chunk["__interrupt__"] if isinstance(chunk, dict) and "__interrupt__" in chunk else None
+            return interrupts, None
+        msg_item = chunk
     else:
-        response = active_agent.invoke(payload)
-    return _extract_text(response["messages"][-1].content)
+        msg_item = item
+
+    message = msg_item[0] if isinstance(msg_item, tuple) and msg_item else msg_item
+    if not isinstance(message, (AIMessage, AIMessageChunk)):
+        return None, None
+    text = _extract_text(message.content)
+    return None, (text or None)
 
 
-async def _stream_agent_async(active_agent: Any, cleaned: str, thread_id: str) -> AsyncIterator[str]:
+async def _resolve_decisions(
+    hitl_payload: dict[str, Any],
+    approval_handler: ApprovalHandler | None,
+) -> list[dict[str, Any]]:
+    """Invoke approval_handler (sync or async) or safely reject when unattended."""
+    if approval_handler is None:
+        return _default_reject_decisions(hitl_payload)
+    result = approval_handler(hitl_payload)
+    if inspect.isawaitable(result):
+        result = await result
+    return _normalize_decisions(result)
+
+
+def _resolve_decisions_sync(
+    hitl_payload: dict[str, Any],
+    approval_handler: ApprovalHandler | None,
+) -> list[dict[str, Any]]:
+    """Synchronous variant of _resolve_decisions for sync agents like SqliteSaver."""
+    if approval_handler is None:
+        return _default_reject_decisions(hitl_payload)
+    result = approval_handler(hitl_payload)
+    if inspect.isawaitable(result):
+        result = asyncio.run(result)
+    return _normalize_decisions(result)
+
+
+def _invoke_agent_sync(
+    active_agent: Any,
+    cleaned: str,
+    thread_id: str,
+    *,
+    approval_handler: ApprovalHandler | None = None,
+) -> str:
+    current_input: Any = {"messages": [{"role": "user", "content": cleaned}]}
+    run_config = {"configurable": {"thread_id": thread_id}}
+
+    while True:
+        if _accepts_config(active_agent.invoke):
+            response = active_agent.invoke(current_input, config=run_config)
+        else:
+            response = active_agent.invoke(current_input)
+
+        raw_interrupts = response.get("__interrupt__") if isinstance(response, dict) else None
+        if not raw_interrupts and hasattr(active_agent, "get_state"):
+            raw_interrupts = getattr(active_agent.get_state(run_config), "interrupts", None)
+
+        hitl_payload = _extract_hitl_payload(raw_interrupts)
+        if not hitl_payload:
+            return _extract_text(response["messages"][-1].content)
+
+        decisions = _resolve_decisions_sync(hitl_payload, approval_handler)
+        current_input = Command(resume={"decisions": decisions})
+
+
+async def _invoke_agent_async(
+    active_agent: Any,
+    cleaned: str,
+    thread_id: str,
+    *,
+    approval_handler: ApprovalHandler | None = None,
+) -> str:
+    if not hasattr(active_agent, "ainvoke"):
+        return _invoke_agent_sync(
+            active_agent,
+            cleaned,
+            thread_id,
+            approval_handler=approval_handler,
+        )
+
+    current_input: Any = {"messages": [{"role": "user", "content": cleaned}]}
+    run_config = {"configurable": {"thread_id": thread_id}}
+
+    while True:
+        if _accepts_config(active_agent.ainvoke):
+            response = await active_agent.ainvoke(current_input, config=run_config)
+        else:
+            response = await active_agent.ainvoke(current_input)
+
+        raw_interrupts = response.get("__interrupt__") if isinstance(response, dict) else None
+        if not raw_interrupts and hasattr(active_agent, "aget_state"):
+            state = await active_agent.aget_state(run_config)
+            raw_interrupts = getattr(state, "interrupts", None)
+
+        hitl_payload = _extract_hitl_payload(raw_interrupts)
+        if not hitl_payload:
+            return _extract_text(response["messages"][-1].content)
+
+        decisions = await _resolve_decisions(hitl_payload, approval_handler)
+        current_input = Command(resume={"decisions": decisions})
+
+
+async def _stream_agent_async(
+    active_agent: Any,
+    cleaned: str,
+    thread_id: str,
+    *,
+    approval_handler: ApprovalHandler | None = None,
+) -> AsyncIterator[str]:
     if not hasattr(active_agent, "astream"):
-        yield await _invoke_agent_async(active_agent, cleaned, thread_id)
+        yield await _invoke_agent_async(
+            active_agent,
+            cleaned,
+            thread_id,
+            approval_handler=approval_handler,
+        )
         return
 
-    payload = {"messages": [{"role": "user", "content": cleaned}]}
-    kwargs: dict[str, Any] = {"stream_mode": "messages"}
-    if _accepts_config(active_agent.astream):
-        kwargs["config"] = {"configurable": {"thread_id": thread_id}}
+    current_input: Any = {"messages": [{"role": "user", "content": cleaned}]}
+    supports_updates = hasattr(active_agent, "aget_state")
+    run_config = {"configurable": {"thread_id": thread_id}}
 
-    async for item in active_agent.astream(payload, **kwargs):
-        message = item[0] if isinstance(item, tuple) and item else item
-        if not isinstance(message, (AIMessage, AIMessageChunk)):
-            continue
-        text = _extract_text(message.content)
-        if text:
-            yield text
+    while True:
+        kwargs: dict[str, Any] = {
+            "stream_mode": ["messages", "updates"] if supports_updates else "messages"
+        }
+        if _accepts_config(active_agent.astream):
+            kwargs["config"] = run_config
+
+        pending_interrupts: Any = None
+        async for item in active_agent.astream(current_input, **kwargs):
+            interrupts, text = _split_stream_item(item, supports_updates)
+            if interrupts is not None:
+                pending_interrupts = interrupts
+            elif text is not None:
+                yield text
+
+        if not pending_interrupts and supports_updates:
+            state = await active_agent.aget_state(run_config)
+            pending_interrupts = getattr(state, "interrupts", None)
+
+        hitl_payload = _extract_hitl_payload(pending_interrupts)
+        if not hitl_payload:
+            break
+
+        decisions = await _resolve_decisions(hitl_payload, approval_handler)
+        current_input = Command(resume={"decisions": decisions})
 
 
-async def ahandle_query(question: str, thread_id: str = "default", *, agent: Any = None) -> str:
-    """Async entry point for user queries - runs the compiled agent and returns its answer."""
+async def ahandle_query(
+    question: str,
+    thread_id: str = "default",
+    *,
+    agent: Any = None,
+    approval_handler: ApprovalHandler | None = None,
+) -> str:
+    """Async entry point for user queries - handles HITL approvals and returns the final answer."""
     cleaned = question.strip()
     if not cleaned:
         return "Please enter a valid question."
 
     logger.info("Handling query (async): %s (thread=%s)", cleaned, thread_id)
     if agent is not None:
-        return await _invoke_agent_async(agent, cleaned, thread_id)
+        return await _invoke_agent_async(
+            agent,
+            cleaned,
+            thread_id,
+            approval_handler=approval_handler,
+        )
 
     async with open_async_checkpointer() as checkpointer, open_mcp_tools() as mcp_tools:
         active_agent = await build_agent(checkpointer=checkpointer, mcp_tools=mcp_tools)
-        return await _invoke_agent_async(active_agent, cleaned, thread_id)
+        return await _invoke_agent_async(
+            active_agent,
+            cleaned,
+            thread_id,
+            approval_handler=approval_handler,
+        )
 
 
-async def astream_query(question: str, thread_id: str = "default", *, agent: Any = None) -> AsyncIterator[str]:
-    """Stream text tokens asynchronously from the compiled agent."""
+async def astream_query(
+    question: str,
+    thread_id: str = "default",
+    *,
+    agent: Any = None,
+    approval_handler: ApprovalHandler | None = None,
+) -> AsyncIterator[str]:
+    """Stream text tokens asynchronously, pausing cleanly for any HITL approvals."""
     cleaned = question.strip()
     if not cleaned:
         yield "Please enter a valid question."
@@ -96,38 +298,64 @@ async def astream_query(question: str, thread_id: str = "default", *, agent: Any
 
     logger.info("Streaming query (async): %s (thread=%s)", cleaned, thread_id)
     if agent is not None:
-        async for token in _stream_agent_async(agent, cleaned, thread_id):
+        async for token in _stream_agent_async(
+            agent,
+            cleaned,
+            thread_id,
+            approval_handler=approval_handler,
+        ):
             yield token
         return
 
     async with open_async_checkpointer() as checkpointer, open_mcp_tools() as mcp_tools:
         active_agent = await build_agent(checkpointer=checkpointer, mcp_tools=mcp_tools)
-        async for token in _stream_agent_async(active_agent, cleaned, thread_id):
+        async for token in _stream_agent_async(
+            active_agent,
+            cleaned,
+            thread_id,
+            approval_handler=approval_handler,
+        ):
             yield token
 
 
-def handle_query(question: str, thread_id: str = "default", *, agent: Any = None) -> str:
-    """Synchronous entry point for user queries and sync test doubles."""
+def handle_query(
+    question: str,
+    thread_id: str = "default",
+    *,
+    agent: Any = None,
+    approval_handler: ApprovalHandler | None = None,
+) -> str:
+    """Synchronous entry point for user queries, SqliteSaver agents, and sync test doubles."""
     cleaned = question.strip()
     if not cleaned:
         return "Please enter a valid question."
 
     logger.info("Handling query: %s (thread=%s)", cleaned, thread_id)
     if agent is None:
-        return asyncio.run(ahandle_query(cleaned, thread_id=thread_id))
+        return asyncio.run(
+            ahandle_query(cleaned, thread_id=thread_id, approval_handler=approval_handler)
+        )
 
     if hasattr(agent, "invoke"):
-        payload = {"messages": [{"role": "user", "content": cleaned}]}
-        if _accepts_config(agent.invoke):
-            response = agent.invoke(payload, config={"configurable": {"thread_id": thread_id}})
-        else:
-            response = agent.invoke(payload)
-        return _extract_text(response["messages"][-1].content)
+        return _invoke_agent_sync(agent, cleaned, thread_id, approval_handler=approval_handler)
 
-    return asyncio.run(_invoke_agent_async(agent, cleaned, thread_id))
+    return asyncio.run(
+        _invoke_agent_async(
+            agent,
+            cleaned,
+            thread_id,
+            approval_handler=approval_handler,
+        )
+    )
 
 
-def stream_query(question: str, thread_id: str = "default", *, agent: Any = None) -> Iterator[str]:
+def stream_query(
+    question: str,
+    thread_id: str = "default",
+    *,
+    agent: Any = None,
+    approval_handler: ApprovalHandler | None = None,
+) -> Iterator[str]:
     """Synchronous streaming helper for callers providing a sync agent double."""
     cleaned = question.strip()
     if not cleaned:
@@ -138,24 +366,47 @@ def stream_query(question: str, thread_id: str = "default", *, agent: Any = None
     if agent is None:
 
         async def _collect() -> list[str]:
-            return [token async for token in astream_query(cleaned, thread_id=thread_id)]
+            return [
+                token
+                async for token in astream_query(
+                    cleaned,
+                    thread_id=thread_id,
+                    approval_handler=approval_handler,
+                )
+            ]
 
         yield from asyncio.run(_collect())
         return
 
     if not hasattr(agent, "stream"):
-        yield handle_query(cleaned, thread_id=thread_id, agent=agent)
+        yield handle_query(cleaned, thread_id=thread_id, agent=agent, approval_handler=approval_handler)
         return
 
-    payload = {"messages": [{"role": "user", "content": cleaned}]}
-    kwargs: dict[str, Any] = {"stream_mode": "messages"}
-    if _accepts_config(agent.stream):
-        kwargs["config"] = {"configurable": {"thread_id": thread_id}}
+    current_input: Any = {"messages": [{"role": "user", "content": cleaned}]}
+    supports_updates = hasattr(agent, "get_state")
+    run_config = {"configurable": {"thread_id": thread_id}}
 
-    for item in agent.stream(payload, **kwargs):
-        message = item[0] if isinstance(item, tuple) and item else item
-        if not isinstance(message, (AIMessage, AIMessageChunk)):
-            continue
-        text = _extract_text(message.content)
-        if text:
-            yield text
+    while True:
+        kwargs: dict[str, Any] = {
+            "stream_mode": ["messages", "updates"] if supports_updates else "messages"
+        }
+        if _accepts_config(agent.stream):
+            kwargs["config"] = run_config
+
+        pending_interrupts: Any = None
+        for item in agent.stream(current_input, **kwargs):
+            interrupts, text = _split_stream_item(item, supports_updates)
+            if interrupts is not None:
+                pending_interrupts = interrupts
+            elif text is not None:
+                yield text
+
+        if not pending_interrupts and supports_updates:
+            pending_interrupts = getattr(agent.get_state(run_config), "interrupts", None)
+
+        hitl_payload = _extract_hitl_payload(pending_interrupts)
+        if not hitl_payload:
+            break
+
+        decisions = _resolve_decisions_sync(hitl_payload, approval_handler)
+        current_input = Command(resume={"decisions": decisions})

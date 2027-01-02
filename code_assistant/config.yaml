@@ -1,7 +1,7 @@
 llm:
   provider: ollama
   base_url: http://localhost:11434/v1
-  model: qwen2.5:3b
+  model: qwen3:8b
   num_ctx: 8192
   keep_alive: 15m
 
@@ -36,3 +36,14 @@ memory:
 
 skills:
   skills_dir: .code_assistant/skills
+
+hitl:
+  enabled: true
+  interrupt_on:
+    - delete_file
+    - run_command
+    - run_in_directory
+    - write_file
+    - append_file
+    - edit_file
+    - move_file

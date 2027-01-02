@@ -19,7 +19,7 @@ def check_ollama_llm() -> tuple[str, str]:
 
     base_url = os.getenv("OPENAI_BASE_URL", "http://localhost:11434/v1")
     api_key = os.getenv("OPENAI_API_KEY", "ollama")
-    model = os.getenv("LLM_MODEL", "qwen2.5:3b")
+    model = os.getenv("LLM_MODEL", "qwen3:8b")
     try:
         client = OpenAI(base_url=base_url, api_key=api_key)
         resp = client.chat.completions.create(

@@ -21,7 +21,7 @@ flowchart LR
     Agent --> ES
     Agent --> Neo4j
     Agent --> Tools["Workspace Tools (list_files / read_file)"]
-    Agent --> Stream["Streamed Answer (Ollama qwen2.5:3b / OpenAI / Anthropic)"]
+    Agent --> Stream["Streamed Answer (Ollama qwen3:8b / OpenAI / Anthropic)"]
 ```
 
 ## Features
@@ -35,7 +35,8 @@ flowchart LR
   - `list_files` / `read_file` / `filesystem_tools`: Workspace inspection plus `write_file`, `append_file`, `delete_file`, `list_directory`, and `file_exists`.
   - **Progressive Skills System ([Architecture Docs](code_assistant/skills/README.md)):** 3-tier lazy-loading skill catalog (`.code_assistant/skills/*/SKILL.md`) via `SkillRegistry` & `load_skill` so full instructions load only on demand.
   - `run_command` / `run_in_directory`: Timeout-protected shell execution with destructive command blocking.
-  - **MCP Integrations & Guardrails:** Connects to **GitHub MCP** (`@modelcontextprotocol/server-github`) and **Playwright Browser MCP** (`@playwright/mcp@latest`) via persistent stdio sessions in `mcp_servers.json`, protected by `ModelCallLimitMiddleware` & `ToolCallLimitMiddleware`.
+  - **Human-in-the-Loop (HITL) Approval:** High-impact actions (`delete_file`, `run_command`, `run_in_directory`, `write_file`, `append_file`, `edit_file`, `move_file`) pause cleanly via LangChain `HumanInTheLoopMiddleware` so you can **approve**, **edit arguments**, or **reject** before execution (pass `--auto-approve` / `-y` for unattended runs).
+  - **MCP Integrations & Guardrails:** Connects to **GitHub MCP** (`@modelcontextprotocol/server-github`), **Filesystem MCP** (`@modelcontextprotocol/server-filesystem`), and **Playwright Browser MCP** (`@playwright/mcp@latest`) via persistent stdio sessions in `mcp_servers.json`, protected by `ModelCallLimitMiddleware` & `ToolCallLimitMiddleware`.
 - **Interactive CLI & Persistent Memory:** Install with `pipx` and run inside *any* project folder with live token streaming and persistent SQLite short-term memory across restarts (`/new_session`, `/switch`, `/session`).
 - **Observability:** Structured logging (`--verbose` / `CODE_ASSISTANT_LOG_LEVEL`) and optional **LangSmith** tracing.
 
@@ -51,7 +52,7 @@ code_assistant/
 │       ├── filesystem_tools.py # read_file, write_file, append_file, delete_file, list_directory, file_exists
 │       └── terminal_tools.py   # run_command & run_in_directory shell tools with safety guardrails
 ├── mcp/
-│   ├── config.py               # JSON loader with ${VAR} env substitution
+│   ├── config.py               # JSON loader with ${VAR} & dynamic ${CWD} substitution
 │   └── client.py               # Async MultiServerMCPClient & persistent session manager
 ├── memory/
 │   ├── session.py              # Persistent session ID tracking (get/new/switch)
@@ -84,7 +85,7 @@ code_assistant/
 ├── check_services.py           # Rich stack health check (Ollama, ChromaDB, Qdrant, ES, Neo4j, LangSmith)
 ├── config.py                   # Pydantic-validated YAML config loader
 ├── config.yaml                 # Model & datastore configuration
-├── mcp_servers.json            # MCP server definitions (GitHub & Playwright MCP via npx stdio)
+├── mcp_servers.json            # MCP server definitions (GitHub, Filesystem & Playwright MCP via npx stdio)
 └── main.py                     # CLI entrypoint & interactive REPL
 ```
 
@@ -96,7 +97,7 @@ code_assistant/
 - **Node.js (`npx`)** *(optional, for GitHub MCP)*: runs `@modelcontextprotocol/server-github` configured in `code_assistant/mcp_servers.json`
 - **Ollama** (default local models):
   ```bash
-  ollama pull qwen2.5:3b
+  ollama pull qwen3:8b
   ollama pull nomic-embed-text
   ```
 
@@ -114,7 +115,7 @@ code_assistant/
    ```
       > Qdrant Dashboard UI is available locally at `http://localhost:6333/dashboard`.
    >
-   > `code_assistant` runs on `qwen2.5:3b` (`num_ctx: 8192`, `keep_alive: 15m`) by default for responsive CPU inference while keeping all RAG/MCP tools active. Pass `--no-mcp` when running purely local codebase queries for maximum speed.
+   > `code_assistant` runs on `qwen3:8b` (`num_ctx: 8192`, `keep_alive: 15m`) by default for stronger local reasoning and tool calling. Pass `--no-mcp` when running purely local codebase queries for faster execution.
 3. Create `.env` from `.env.example` (never commit `.env` to Git), and optionally set `GITHUB_TOKEN` to enable GitHub MCP tools:
    ```bash
    cp .env.example .env
@@ -157,6 +158,7 @@ code_assistant /path/to/another/project
 code_assistant --index .
 code_assistant --ask "How does get_indexer choose between Qdrant and ChromaDB?"
 code_assistant --verbose
+code_assistant --auto-approve --ask "Create summary notes"
 code_assistant --version
 ```
 

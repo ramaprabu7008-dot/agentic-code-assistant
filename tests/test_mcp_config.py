@@ -34,6 +34,12 @@ def test_mcp_servers_json_valid():
     assert playwright["transport"] == "stdio"
     assert {"browser_navigate", "browser_snapshot", "browser_click"} <= set(playwright["enabled_tools"])
 
+    filesystem = data["mcp_servers"]["filesystem"]
+    assert filesystem["command"] == "npx"
+    assert filesystem["args"] == ["-y", "@modelcontextprotocol/server-filesystem", "${CWD}"]
+    assert filesystem["transport"] == "stdio"
+    assert {"edit_file", "directory_tree", "search_files"} <= set(filesystem["enabled_tools"])
+
 
 def test_load_mcp_configs_resolves_env_vars(monkeypatch, tmp_path: Path):
     cfg_file = tmp_path / "mcp_servers.json"
@@ -66,6 +72,42 @@ def test_load_mcp_configs_resolves_env_vars(monkeypatch, tmp_path: Path):
 
 def test_load_mcp_configs_handles_missing_file(tmp_path: Path):
     assert mcp_config.load_mcp_configs(config_path=tmp_path / "missing.json") == {}
+
+
+def test_load_mcp_configs_resolves_cwd_dynamically(monkeypatch, tmp_path: Path):
+    dir_one = tmp_path / "project_one"
+    dir_two = tmp_path / "project_two"
+    dir_one.mkdir()
+    dir_two.mkdir()
+
+    cfg_file = tmp_path / "mcp_servers.json"
+    cfg_file.write_text(
+        json.dumps(
+            {
+                "mcp_servers": {
+                    "filesystem": {
+                        "command": "npx",
+                        "args": ["-y", "@modelcontextprotocol/server-filesystem", "${CWD}"],
+                        "transport": "stdio",
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.delenv("CWD", raising=False)
+    monkeypatch.chdir(dir_one)
+    loaded_one = mcp_config.load_mcp_configs(config_path=cfg_file)
+    assert loaded_one["filesystem"]["args"][-1] == str(dir_one)
+
+    monkeypatch.chdir(dir_two)
+    loaded_two = mcp_config.load_mcp_configs(config_path=cfg_file)
+    assert loaded_two["filesystem"]["args"][-1] == str(dir_two)
+
+    monkeypatch.setenv("CWD", str(tmp_path))
+    loaded_override = mcp_config.load_mcp_configs(config_path=cfg_file)
+    assert loaded_override["filesystem"]["args"][-1] == str(tmp_path)
 
 
 def test_get_mcp_tools_empty_configs(monkeypatch):

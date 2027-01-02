@@ -209,3 +209,44 @@ def test_build_agent_injects_tier1_skills_prompt(tmp_path, monkeypatch):
         assert "load_skill" in captured["tool_names"]
     finally:
         skill_tools.reset_registry()
+
+
+def test_build_agent_dedupes_overlapping_mcp_tool_names(monkeypatch):
+    class _DummyModel(GenericFakeChatModel):
+        def bind_tools(self, tools_seq, **kwargs):
+            return self
+
+    async def _noop(**kwargs) -> str:
+        return "ok"
+
+    mcp_tools = [
+        StructuredTool.from_function(coroutine=_noop, name="read_file", description="Duplicate MCP read"),
+        StructuredTool.from_function(coroutine=_noop, name="edit_file", description="MCP line editor"),
+        StructuredTool.from_function(coroutine=_noop, name="directory_tree", description="MCP tree viewer"),
+    ]
+    captured: dict[str, list[object]] = {}
+    real_create_agent = factory.create_agent
+
+    def spy_create_agent(model, *, tools, system_prompt, checkpointer, middleware):
+        captured["tools"] = list(tools)
+        return real_create_agent(
+            model,
+            tools=tools,
+            system_prompt=system_prompt,
+            checkpointer=checkpointer,
+            middleware=middleware,
+        )
+
+    monkeypatch.setattr(factory, "create_agent", spy_create_agent)
+    asyncio.run(
+        factory.build_agent(
+            _DummyModel(messages=iter([])),
+            use_memory=False,
+            summarize=False,
+            mcp_tools=mcp_tools,
+        )
+    )
+
+    tool_names = [getattr(t, "name", None) for t in captured["tools"]]
+    assert tool_names.count("read_file") == 1
+    assert {"edit_file", "directory_tree"} <= set(tool_names)
