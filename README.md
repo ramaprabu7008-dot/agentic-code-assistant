@@ -36,6 +36,7 @@ flowchart LR
   - **Progressive Skills System ([Architecture Docs](code_assistant/skills/README.md)):** 3-tier lazy-loading skill catalog (`.code_assistant/skills/*/SKILL.md`) via `SkillRegistry` & `load_skill` so full instructions load only on demand.
   - `run_command` / `run_in_directory`: Timeout-protected shell execution with destructive command blocking.
   - **Human-in-the-Loop (HITL) Approval:** High-impact actions (`delete_file`, `run_command`, `run_in_directory`, `write_file`, `append_file`, `edit_file`, `move_file`) pause cleanly via LangChain `HumanInTheLoopMiddleware` so you can **approve**, **edit arguments**, or **reject** before execution (pass `--auto-approve` / `-y` for unattended runs).
+  - **Build & Revision Log:** Full Day 1 to Day 8 architecture & study notes documented in [`LEARNING_NOTES.md`](LEARNING_NOTES.md).
   - **MCP Integrations & Guardrails:** Connects to **GitHub MCP** (`@modelcontextprotocol/server-github`), **Filesystem MCP** (`@modelcontextprotocol/server-filesystem`), and **Playwright Browser MCP** (`@playwright/mcp@latest`) via persistent stdio sessions in `mcp_servers.json`, protected by `ModelCallLimitMiddleware` & `ToolCallLimitMiddleware`.
 - **Interactive CLI & Persistent Memory:** Install with `pipx` and run inside *any* project folder with live token streaming and persistent SQLite short-term memory across restarts (`/new_session`, `/switch`, `/session`).
 - **Observability:** Structured logging (`--verbose` / `CODE_ASSISTANT_LOG_LEVEL`) and optional **LangSmith** tracing.
